@@ -1,11 +1,11 @@
 import folder_paths
 import comfy.utils
-import comfy.lora
 import comfy.patcher_extension
 import logging
 import uuid
 import torch
 
+from .fibo2_lora_compat import load_compatible_lora
 from .int8_quant import _is_linear_like
 
 from .int8_lora_patching import (
@@ -176,7 +176,12 @@ class INT8DynamicLoraLoader:
         # 1. Get Patch Map
         key_map = _get_key_map(model_patcher)
 
-        patch_dict = comfy.lora.load_lora(lora, key_map, log_missing=True)
+        patch_dict = load_compatible_lora(
+            model_patcher,
+            lora,
+            key_map,
+            log_missing=True,
+        )
         del lora
 
         dynamic_patch_dict, static_patch_dict = _partition_dynamic_patches(
@@ -280,7 +285,13 @@ class INT8DynamicLoraStack:
         for index, (lora_name, strength) in enumerate(lora_entries):
             lora_path = folder_paths.get_full_path("loras", lora_name)
             lora_data = comfy.utils.load_torch_file(lora_path, safe_load=True)
-            patch_dict = comfy.lora.load_lora(lora_data, key_map, log_missing=True)
+            patch_dict = load_compatible_lora(
+                model_patcher,
+                lora_data,
+                key_map,
+                log_missing=True,
+                module_cache=module_cache,
+            )
             del lora_data
 
             if active_steps is not None and not patch_dict:

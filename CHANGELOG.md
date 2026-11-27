@@ -2,7 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
-<details open><summary>2.4.1 - 28 October 2026</summary>
+<details open><summary>2.5.1 - 27 November 2026</summary>
+
+### Fixed
+
+- Made Fibo 2.0 LoRA compatibility detection independent of optional `model_type` metadata. Fibo layouts are now recognized from their resolved Perceiver, noise-refiner, and attention keys, ensuring incompatible feed-forward patches are filtered in live `QuantizedLoraPatcher` workflows.
+
+</details>
+
+<details><summary>2.5.0 - 27 November 2026</summary>
+
+### Added
+
+- Added temporary Fibo 2.0 LoRA compatibility for fused `qkv`, `to_kv`, and `w13` keys and renamed attention outputs.
+- Added dimension validation for Fibo 2.0 LoRA patches so incompatible model-variant entries are skipped with one summary warning instead of producing repeated sampling errors.
+
+</details>
+
+<details><summary>2.4.1 - 28 October 2026</summary>
 
 ### Fixed
 

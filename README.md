@@ -104,6 +104,8 @@ The single and fixed-stack nodes remain available as `Load LoRA (Quantized)` and
 
 Set `pool_stochastic_stacks` on the apply node to keep several stacks wired separately while baking them as one: candidates from every apply node with the option enabled are combined and requantized once, just before inference, instead of being quantized stack by stack. The default keeps each apply node's stack independent, which quantizes a layer again for every additional node that touches it. Pooling applies to `Stochastic` mode.
 
+Fibo 2.0 LoRAs receive a temporary key-layout adapter. Fused `qkv`, `to_kv`, and `w13` entries are split into the model's matching modules, renamed attention outputs are mapped, and patches whose dimensions do not match the selected Fibo variant are skipped with one summarized warning. This adapter can be retired when upstream ComfyUI maps the same fused keys itself; see [Advanced Usage](docs/advanced-usage.md#fibo-2-lora-compatibility).
+
 To gate an individual entry while keeping your sampler setup, insert `LoRA Gate (Quantized)`:
 
 ```text

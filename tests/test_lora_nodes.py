@@ -19,6 +19,7 @@ from comfy.weight_adapter.lora import LoRAAdapter
 lora_nodes = importlib.import_module(f"{PACKAGE_NAME}.int8_lora")
 lora_dynamic = importlib.import_module(f"{PACKAGE_NAME}.int8_dynamic_lora")
 lora_patching = importlib.import_module(f"{PACKAGE_NAME}.int8_lora_patching")
+fibo2_compat = importlib.import_module(f"{PACKAGE_NAME}.fibo2_lora_compat")
 quant = importlib.import_module(f"{PACKAGE_NAME}.int8_quant")
 
 
@@ -339,6 +340,143 @@ class QuantizedLoraNodeTests(unittest.TestCase):
 
 		self.assertIn("W4A8/W6A8 runtime patching is not supported", captured.output[0])
 		self.assertIn("Standard LoRA patch path", captured.output[0])
+
+	def test_fibo2_lora_compat_splits_fused_qkv_w13_and_maps_output(self):
+		diffusion_model = SimpleNamespace(
+			layers=[
+				SimpleNamespace(
+					attention=SimpleNamespace(
+						to_q=SimpleNamespace(in_features=4, out_features=4),
+						to_k=SimpleNamespace(in_features=4, out_features=4),
+						to_v=SimpleNamespace(in_features=4, out_features=4),
+						to_out=SimpleNamespace(in_features=4, out_features=4),
+					),
+					feed_forward=SimpleNamespace(
+						w1=SimpleNamespace(in_features=4, out_features=6),
+						w2=SimpleNamespace(in_features=6, out_features=4),
+						w3=SimpleNamespace(in_features=4, out_features=6),
+					),
+				),
+			],
+		)
+		model_patcher = SimpleNamespace(
+			model=SimpleNamespace(
+				model_type=SimpleNamespace(name="ModelType.FIBO2"),
+				diffusion_model=diffusion_model,
+			),
+			object_patches={
+				"diffusion_model.layers.0.attention.to_q": diffusion_model.layers[0].attention.to_q,
+				"diffusion_model.layers.0.attention.to_k": diffusion_model.layers[0].attention.to_k,
+				"diffusion_model.layers.0.attention.to_v": diffusion_model.layers[0].attention.to_v,
+				"diffusion_model.layers.0.attention.to_out": diffusion_model.layers[0].attention.to_out,
+				"diffusion_model.layers.0.feed_forward.w1": diffusion_model.layers[0].feed_forward.w1,
+				"diffusion_model.layers.0.feed_forward.w2": diffusion_model.layers[0].feed_forward.w2,
+				"diffusion_model.layers.0.feed_forward.w3": diffusion_model.layers[0].feed_forward.w3,
+			},
+			object_patches_backup={},
+		)
+		qkv_base = "diffusion_model.layers.0.attention.qkv"
+		out_base = "diffusion_model.layers.0.attention.out"
+		w13_base = "diffusion_model.layers.0.feed_forward.w13"
+		lora = {
+			qkv_base + ".lora_A.weight": torch.randn(2, 4),
+			qkv_base + ".lora_B.weight": torch.randn(12, 2),
+			qkv_base + ".alpha": torch.tensor(2.0),
+			out_base + ".lora_A.weight": torch.randn(2, 4),
+			out_base + ".lora_B.weight": torch.randn(4, 2),
+			out_base + ".alpha": torch.tensor(2.0),
+			w13_base + ".lora_A.weight": torch.randn(2, 4),
+			w13_base + ".lora_B.weight": torch.randn(12, 2),
+			w13_base + ".alpha": torch.tensor(2.0),
+		}
+		key_map = {
+			"diffusion_model.layers.0.attention.to_q": "diffusion_model.layers.0.attention.to_q.weight",
+			"diffusion_model.layers.0.attention.to_k": "diffusion_model.layers.0.attention.to_k.weight",
+			"diffusion_model.layers.0.attention.to_v": "diffusion_model.layers.0.attention.to_v.weight",
+			"diffusion_model.layers.0.attention.to_out.0": "diffusion_model.layers.0.attention.to_out.weight",
+			"diffusion_model.layers.0.feed_forward.w1": "diffusion_model.layers.0.feed_forward.w1.weight",
+			"diffusion_model.layers.0.feed_forward.w2": "diffusion_model.layers.0.feed_forward.w2.weight",
+			"diffusion_model.layers.0.feed_forward.w3": "diffusion_model.layers.0.feed_forward.w3.weight",
+		}
+
+		patch_dict = fibo2_compat.load_compatible_lora(
+			model_patcher,
+			lora,
+			key_map,
+		)
+
+		self.assertEqual(
+			set(patch_dict),
+			{
+				"diffusion_model.layers.0.attention.to_q.weight",
+				"diffusion_model.layers.0.attention.to_k.weight",
+				"diffusion_model.layers.0.attention.to_v.weight",
+				"diffusion_model.layers.0.attention.to_out.weight",
+				"diffusion_model.layers.0.feed_forward.w1.weight",
+				"diffusion_model.layers.0.feed_forward.w3.weight",
+			},
+		)
+		self.assertNotIn(qkv_base + ".lora_A.weight", lora)
+		self.assertNotIn(w13_base + ".lora_B.weight", lora)
+
+	def test_fibo2_lora_compat_skips_incompatible_variant_dimensions(self):
+		model_patcher = SimpleNamespace(
+			model=SimpleNamespace(
+				model_type=SimpleNamespace(name="ModelType.FIBO2"),
+				diffusion_model=SimpleNamespace(),
+			),
+			object_patches={
+				"diffusion_model.layers.0.feed_forward.w2": SimpleNamespace(
+					in_features=9536,
+					out_features=3584,
+				),
+				"diffusion_model.layers.0.attention.to_out": SimpleNamespace(
+					in_features=3584,
+					out_features=3584,
+				),
+			},
+			object_patches_backup={},
+		)
+		incompatible = LoRAAdapter(
+			[],
+			(torch.randn(3584, 1), torch.randn(1, 9728), None, None, None, None),
+		)
+		compatible = LoRAAdapter(
+			[],
+			(torch.randn(3584, 1), torch.randn(1, 3584), None, None, None, None),
+		)
+		patches = {
+			"diffusion_model.layers.0.feed_forward.w2.weight": incompatible,
+			"diffusion_model.layers.0.attention.to_out.weight": compatible,
+		}
+
+		with self.assertLogs(level="WARNING") as captured:
+			filtered = fibo2_compat.filter_incompatible_fibo2_patches(
+				model_patcher,
+				patches,
+				{},
+			)
+
+		self.assertEqual(
+			filtered,
+			{"diffusion_model.layers.0.attention.to_out.weight": compatible},
+		)
+		self.assertEqual(len(captured.output), 1)
+		self.assertIn("skipped 1 incompatible patches", captured.output[0])
+		self.assertIn("LoRA=(3584, 9728)", captured.output[0])
+		self.assertIn("target=(3584, 9536)", captured.output[0])
+
+	def test_fibo2_lora_compat_detects_fibo_layout_without_model_type_metadata(self):
+		model_patcher = SimpleNamespace(model=SimpleNamespace())
+		key_map = {
+			"perceiver": "diffusion_model.perceiver.layers.0.ffn.w2.weight",
+			"refiner": "diffusion_model.noise_refiner.0.attention.qkv.weight",
+			"attention": "diffusion_model.layers.0.attention.qkv.weight",
+		}
+
+		self.assertTrue(
+			fibo2_compat._is_fibo2_model(model_patcher, key_map)
+		)
 
 
 if __name__ == "__main__":

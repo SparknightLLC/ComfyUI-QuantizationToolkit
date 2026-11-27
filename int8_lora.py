@@ -1,11 +1,11 @@
 import logging
 
-import comfy.lora
 import comfy.sd
 import comfy.utils
 import folder_paths
 from comfy_api.latest import io
 
+from .fibo2_lora_compat import load_compatible_lora
 from .int8_lora_patching import (
 	_append_lora_signature,
 	_can_merge_stochastic_stack,
@@ -88,7 +88,13 @@ def _dispatch_standard_single(model, lora_name, strength, seed=318008):
 		lora = comfy.utils.load_torch_file(lora_path, safe_load=True)
 		model_patcher = model.clone()
 		key_map = _get_key_map(model_patcher)
-		patch_dict = comfy.lora.load_lora(lora, key_map, log_missing=True)
+		patch_dict = load_compatible_lora(
+			model_patcher,
+			lora,
+			key_map,
+			log_missing=True,
+			module_cache={},
+		)
 		del lora
 		for adapter in patch_dict.values():
 			_set_lora_source_key(adapter, lora_name)
@@ -179,7 +185,12 @@ class INT8LoraLoader:
 
 		model_patcher = model.clone()
 		key_map = _get_key_map(model_patcher)
-		patch_dict = comfy.lora.load_lora(lora, key_map, log_missing=True)
+		patch_dict = load_compatible_lora(
+			model_patcher,
+			lora,
+			key_map,
+			log_missing=True,
+		)
 		del lora
 		for adapter in patch_dict.values():
 			_set_lora_source_key(adapter, lora_name)
@@ -278,7 +289,12 @@ class INT8LoraLoaderStack:
 		for name, strength in lora_entries:
 			path = folder_paths.get_full_path("loras", name)
 			data = comfy.utils.load_torch_file(path, safe_load=True)
-			patch_dict = comfy.lora.load_lora(data, key_map, log_missing=True)
+			patch_dict = load_compatible_lora(
+				model_patcher,
+				data,
+				key_map,
+				log_missing=True,
+			)
 			del data
 			source_key = _normalize_lora_source_key(name)
 			for key, adapter in patch_dict.items():
