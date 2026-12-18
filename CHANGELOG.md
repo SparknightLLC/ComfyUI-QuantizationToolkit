@@ -2,7 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
-<details open><summary>2.5.1 - 27 November 2026</summary>
+<details open><summary>2.5.2 - 18 December 2026</summary>
+
+### Fixed
+
+- Fixed Quantized Lazy Torch Compile crashing in current ComfyUI/comfy-kitchen INT8 attention with `'torch.Stream' object has no attribute 'cuda_stream'` by running comfy-kitchen's prequantized attention entrypoints through an eager graph boundary while the surrounding transformer blocks remain compiled.
+
+</details>
+
+<details><summary>2.5.1 - 27 November 2026</summary>
 
 ### Fixed
 

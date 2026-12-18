@@ -24,12 +24,51 @@ import comfy.ops
 lazy_compile = importlib.import_module(f"{PACKAGE_NAME}.int8_lazy_compile")
 
 
+def _make_attention_compat_model():
+	class ModelPatcher:
+		def __init__(self, shared_model):
+			self.model = shared_model
+			self.patches_uuid = "attention-compat"
+			self.object_patches = {}
+			self.object_patches_backup = {}
+			self.model_options = {"transformer_options": {}}
+			self.wrappers = {}
+
+		def clone(self, disable_dynamic=False):
+			clone = ModelPatcher(self.model)
+			clone.model_options = self.model_options.copy()
+			return clone
+
+		def get_model_object(self, name):
+			if name != "diffusion_model":
+				raise KeyError(name)
+			return self.model.diffusion_model
+
+		def remove_wrappers_with_key(self, wrapper_type, key):
+			self.wrappers.pop((wrapper_type, key), None)
+
+		def add_wrapper_with_key(self, wrapper_type, key, wrapper):
+			self.wrappers[(wrapper_type, key)] = wrapper
+
+	shared_model = nn.Module()
+	shared_model.diffusion_model = nn.Module()
+	shared_model.diffusion_model.blocks = nn.ModuleList([nn.Identity()])
+	return ModelPatcher(shared_model)
+
+
 class LazyCompileTests(unittest.TestCase):
 	def setUp(self):
 		self.last_model_ref = lazy_compile._LAZY_COMPILE_LAST_MODEL_REF
 		self.last_model_id = lazy_compile._LAZY_COMPILE_LAST_MODEL_ID
 		self.cache_limit = lazy_compile._LAZY_COMPILE_OUTPUT_CACHE_LIMIT
 		self.reset_on_model_change = lazy_compile._LAZY_COMPILE_RESET_ON_MODEL_CHANGE
+		self.attention_compile_patch = mock.patch.object(
+			lazy_compile.comfy_kitchen_attention_compile_compat,
+			"install",
+			return_value=lazy_compile.comfy_kitchen_attention_compile_compat.STATUS_NOT_NEEDED,
+		)
+		self.attention_compile_patch.start()
+		self.addCleanup(self.attention_compile_patch.stop)
 		lazy_compile._LAZY_COMPILE_LAST_MODEL_REF = None
 		lazy_compile._LAZY_COMPILE_LAST_MODEL_ID = None
 		lazy_compile._LAZY_COMPILE_OUTPUT_CACHE_LIMIT = 1
@@ -106,6 +145,76 @@ class LazyCompileTests(unittest.TestCase):
 
 		external_write_mode.assert_called_once_with(file=sys.stderr)
 		info.assert_called_once_with("prepared")
+
+	def test_compiled_module_proxy_forwards_source_attributes(self):
+		class SourceModule(nn.Module):
+			def __init__(self):
+				super().__init__()
+				self.weight = nn.Parameter(torch.empty((2, 2), dtype=torch.bfloat16))
+				self.patch_size = 2
+
+			@property
+			def dtype(self):
+				return self.weight.dtype
+
+		source = SourceModule()
+		proxy = lazy_compile._CompiledModuleProxy(
+			"diffusion_model",
+			source,
+			lambda module, value: module(value),
+		)
+
+		self.assertEqual(proxy.dtype, torch.bfloat16)
+		self.assertEqual(proxy.patch_size, 2)
+		self.assertIs(proxy.weight, source.weight)
+
+	def test_compile_wrapper_falls_back_when_compilation_fails(self):
+		class DiffusionModel(nn.Module):
+			def __init__(self):
+				super().__init__()
+				self.weight = nn.Parameter(torch.full((2, 2), 3.0), requires_grad=False)
+				self.dtype = torch.float32
+
+			def forward(self, value):
+				return value @ self.weight.T
+
+		class Executor:
+			def __init__(self, class_obj):
+				self.class_obj = class_obj
+				self.seen_dtype = None
+
+			def __call__(self, value):
+				self.seen_dtype = self.class_obj.diffusion_model.dtype
+				return self.class_obj.diffusion_model(value)
+
+		class CompileFailure(torch._dynamo.exc.TorchDynamoException):
+			pass
+
+		def fail_compiled_dispatch(*args, **kwargs):
+			raise CompileFailure("test compile failure")
+
+		root = nn.Module()
+		root.diffusion_model = DiffusionModel()
+		executor = Executor(root)
+		wrapper = lazy_compile._make_lazy_compile_wrapper(
+			["diffusion_model"],
+			{"backend": lambda graph_module, _inputs: graph_module.forward, "fullgraph": True},
+			False,
+		)
+		value = torch.ones((1, 2))
+
+		with mock.patch.object(lazy_compile.torch, "compile", return_value=fail_compiled_dispatch) as compile_call:
+			with mock.patch.object(lazy_compile.logging, "warning") as warning:
+				first_output = wrapper(executor, value)
+				second_output = wrapper(executor, value)
+
+		self.assertTrue(torch.equal(first_output, torch.full((1, 2), 6.0)))
+		self.assertTrue(torch.equal(second_output, torch.full((1, 2), 6.0)))
+		self.assertEqual(executor.seen_dtype, torch.float32)
+		self.assertIs(root.diffusion_model.__class__, DiffusionModel)
+		compile_call.assert_called_once()
+		warning.assert_called_once()
+		self.assertIn("running uncompiled", warning.call_args.args[0])
 
 	def test_static_clone_normalizes_mixed_dtype_unquantized_modules_once(self):
 		shared_model = nn.Module()
@@ -351,6 +460,65 @@ class LazyCompileTests(unittest.TestCase):
 		wrapper_key = (comfy.patcher_extension.WrappersMP.APPLY_MODEL, lazy_compile._LAZY_COMPILE_WRAPPER_KEY)
 		self.assertIs(output.wrappers[wrapper_key], compile_wrapper)
 		warning.assert_not_called()
+
+	def test_lazy_compile_installs_comfy_kitchen_attention_boundary(self):
+		model = _make_attention_compat_model()
+
+		with mock.patch.object(
+			lazy_compile.comfy_kitchen_attention_compile_compat,
+			"install",
+			return_value=lazy_compile.comfy_kitchen_attention_compile_compat.STATUS_INSTALLED,
+		) as install_attention_compat:
+			with mock.patch.object(lazy_compile, "_make_lazy_compile_wrapper", return_value=object()):
+				with mock.patch.object(lazy_compile, "_cleanup_compile_memory"):
+					output = lazy_compile.INT8LazyTorchCompile().apply_lazy_compile(
+						model,
+						backend="inductor",
+						fullgraph=False,
+						mode="default",
+						dynamic_shape_tracing="true",
+						compile_transformer_blocks_only=True,
+						dynamo_cache_size_limit=640,
+						use_guard_filter=True,
+						disable_dynamic_vram=True,
+						verbose=False,
+					)[0]
+
+		install_attention_compat.assert_called_once()
+		self.assertIsNot(output, model)
+
+	def test_lazy_compile_falls_back_when_attention_boundary_is_unavailable(self):
+		model = _make_attention_compat_model()
+		attention_compat = lazy_compile.comfy_kitchen_attention_compile_compat
+
+		with mock.patch.object(
+			attention_compat,
+			"install",
+			return_value=attention_compat.STATUS_UNAVAILABLE,
+		):
+			with mock.patch.object(
+				attention_compat,
+				"get_install_error",
+				return_value="test graph-break failure",
+			):
+				with mock.patch.object(lazy_compile.logging, "warning") as warning:
+					output = lazy_compile.INT8LazyTorchCompile().apply_lazy_compile(
+						model,
+						backend="inductor",
+						fullgraph=False,
+						mode="default",
+						dynamic_shape_tracing="true",
+						compile_transformer_blocks_only=True,
+						dynamo_cache_size_limit=640,
+						use_guard_filter=True,
+						disable_dynamic_vram=True,
+						verbose=False,
+					)[0]
+
+		self.assertIsNot(output, model)
+		warning.assert_called_once()
+		self.assertIn("returned uncompiled", warning.call_args.args[0])
+		self.assertIn("test graph-break failure", warning.call_args.args[0])
 
 	def test_output_caches_are_local_to_each_base_model(self):
 		first_model = torch.nn.Module()

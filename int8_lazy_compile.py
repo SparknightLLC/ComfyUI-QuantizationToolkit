@@ -13,6 +13,7 @@ import torch
 from torch import nn
 from tqdm.auto import tqdm
 
+from . import comfy_kitchen_attention_compile_compat
 from . import int4_compile_compat
 from . import qwen_prefix_cache_compile_compat
 from . import w4a8_compile_compat
@@ -113,6 +114,15 @@ class _CompiledModuleProxy(nn.Module):
 		object.__setattr__(self, "_compiled_dispatch", compiled_dispatch)
 		object.__setattr__(self, "_guard_failure_reporter", guard_failure_reporter)
 		object.__setattr__(self, "_dispatch_reporter", dispatch_reporter)
+
+	def __getattr__(self, name):
+		try:
+			return super().__getattr__(name)
+		except AttributeError:
+			source_module = self.__dict__.get("_source_module")
+			if source_module is None:
+				raise
+			return getattr(source_module, name)
 
 	def forward(self, *args, **kwargs):
 		restored_forwards = _stabilize_partial_forwards(self._source_module)
@@ -463,6 +473,17 @@ def _build_qwen_prefix_cache_unavailable_warning():
 	)
 
 
+def _build_comfy_kitchen_attention_unavailable_warning():
+	return (
+		"Quantized Lazy Torch Compile: comfy-kitchen prequantized INT8 attention is not torch.compile safe.\n"
+		f"  comfy-kitchen version: {_get_comfy_kitchen_version()}\n"
+		"  Upstream limitation: prequantize_int8_attention and int8_attention_from_prequantized read\n"
+		"  torch.cuda.current_stream(...).cuda_stream directly, which Dynamo traces as torch.Stream.\n"
+		f"  Toolkit graph-break shim: unavailable ({comfy_kitchen_attention_compile_compat.get_install_error()})\n"
+		"  Result: this MODEL is returned uncompiled and will use eager INT8 attention."
+	)
+
+
 def _remove_compile_wrappers(model_patcher):
 	model_patcher.remove_wrappers_with_key(
 		comfy.patcher_extension.WrappersMP.APPLY_MODEL,
@@ -787,9 +808,16 @@ def _make_lazy_compile_wrapper(compile_key_list, compile_kwargs, verbose):
 			# Gated LoRAs can attach runtime hooks after an earlier graph was compiled.
 			with torch._dynamo.config.patch(skip_nnmodule_hook_guards=False):
 				result = executor(*args, **kwargs)
+		except torch._dynamo.exc.TorchDynamoException as e:
+			compile_failed = True
+			logging.warning(
+				f"Quantized Lazy Torch Compile: compile failed; running uncompiled ({e})."
+			)
 		finally:
 			for key, module in original_modules.items():
 				comfy.utils.set_attr(executor.class_obj, key, module)
+		if compile_failed:
+			return executor(*args, **kwargs)
 		if verbose:
 			report_new_guard_failures()
 		return result
@@ -852,6 +880,13 @@ class INT8LazyTorchCompile:
 			return (model_patcher,)
 		if has_native_int4 and verbose:
 			logging.info(_build_native_int4_compile_info())
+
+		attention_compile_status = comfy_kitchen_attention_compile_compat.install()
+		if attention_compile_status == comfy_kitchen_attention_compile_compat.STATUS_UNAVAILABLE:
+			model_patcher = _clone_for_lazy_compile(model, disable_dynamic_vram, verbose)
+			_remove_compile_wrappers(model_patcher)
+			logging.warning(_build_comfy_kitchen_attention_unavailable_warning())
+			return (model_patcher,)
 
 		if _can_use_host_prefix_cache(model):
 			if qwen_prefix_cache_compile_compat.install():
