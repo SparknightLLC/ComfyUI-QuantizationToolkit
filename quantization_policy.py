@@ -38,11 +38,9 @@ def is_grouped_int8_compatible_linear(weight, bits):
 		return False
 
 	in_features = int(shape[1])
-	if int(bits) == 4:
+	if int(bits) in (4, 5, 6):
 		return in_features % INT4_CONVROT_GROUP_SIZE == 0
-	if int(bits) == 6:
-		return in_features % INT4_CONVROT_GROUP_SIZE == 0
-	raise ValueError(f"Grouped INT8 bits must be 4 or 6, got {bits!r}")
+	raise ValueError(f"Grouped INT8 bits must be 4, 5, or 6, got {bits!r}")
 
 
 def _select_evenly(names, count):

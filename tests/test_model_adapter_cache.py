@@ -181,6 +181,39 @@ class ModelAdapterCacheTests(unittest.TestCase):
 
 		self.assertTrue(model_adapter._model_has_quantized_modules(base_model_patcher))
 
+	def test_apply_quantization_caches_with_profile_fingerprint(self):
+		shared_model = torch.nn.Module()
+		shared_model.diffusion_model = torch.nn.Module()
+		model_patcher = ModelPatcher(shared_model, torch.device("cpu"), torch.device("cpu"))
+		preset = {"keep_float": (), "int4_sensitive": ()}
+
+		with (
+			mock.patch.object(model_adapter, "_resolve_model_type_and_preset", return_value=("krea2", preset)),
+			mock.patch.object(model_adapter, "_collect_int8_candidates", return_value=[]),
+			mock.patch.object(model_adapter, "_collect_existing_int8_modules", return_value=[]),
+			mock.patch.object(model_adapter.comfy.model_management, "load_models_gpu"),
+			mock.patch.object(model_adapter, "_ensure_int8_model_adapter_notice_wrapper"),
+			mock.patch.object(model_adapter, "_drop_torch_compile_wrapper", return_value=False),
+			mock.patch.object(model_adapter, "_cleanup_torch_memory"),
+		):
+			model_adapter.INT8ModelAdapter().apply_quantization(
+				model_patcher,
+				enable_quantization=model_adapter.QUANTIZATION_CONTROL_ALWAYS,
+				model_type="krea2",
+				quantization_mode="int8_convrot",
+				quantization_profile="krea2_balanced",
+				log_progress=False,
+			)
+
+		cache = model_adapter._get_output_cache(shared_model)
+		self.assertEqual(len(cache), 1)
+		cache_key = next(iter(cache))
+		profile = model_adapter.resolve_quantization_profile("krea2_balanced")
+		self.assertIn(
+			model_adapter.fingerprint_quantization_profile(profile),
+			cache_key,
+		)
+
 	def test_stale_toolkit_class_identity_does_not_block_object_patch_cleanup(self):
 		stale_quantized_module = torch.nn.Linear(4, 4, bias=False)
 		stale_quantized_module._is_quantized = True

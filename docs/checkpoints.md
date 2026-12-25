@@ -21,6 +21,8 @@ Pre-quantized checkpoints avoid local conversion time. On-the-fly quantization r
 
 ## Grouped INT8
 
+The Toolkit supports W4A8, W5A8, and W6A8 when the installed ComfyUI/comfy-kitchen build registers the format. The table below lists published pre-quantized files only; locally converted models and calibrated profiles do not require a separate download.
+
 | Model | Format | Link |
 | --- | --- | --- |
 | MOSS-Image SFT | Native ConvRot W8A8 | [Download](https://huggingface.co/Comfy-Org/MOSS-Image/blob/main/diffusion_models/moss_image_sft_int8_convrot.safetensors) |

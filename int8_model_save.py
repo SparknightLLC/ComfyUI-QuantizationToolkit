@@ -19,9 +19,10 @@ _SUPPORTED_QUANTIZATION_FORMATS = {
 	"int8_tensorwise",
 	"convrot_w4a4",
 	"asym_w4a8_int8",
+	"w5a8_int8",
 	"w6a8_int8",
 }
-_GROUPED_INT8_FORMATS = {"asym_w4a8_int8", "w6a8_int8"}
+_GROUPED_INT8_FORMATS = {"asym_w4a8_int8", "w5a8_int8", "w6a8_int8"}
 
 
 def _install_lazy_casting_param_workaround():
@@ -108,7 +109,7 @@ def _model_contains_supported_quantization(model_patcher):
 def _validate_quantized_model(model_patcher):
 	if not _model_contains_supported_quantization(model_patcher):
 		raise ValueError(
-			"Save Quantized Model requires a MODEL containing Toolkit INT8, native ConvRot W4A4, W4A8, or W6A8 weights. "
+			"Save Quantized Model requires a MODEL containing Toolkit INT8, native ConvRot W4A4, W4A8, W5A8, or W6A8 weights. "
 			"Place Enable Quantization on MODEL before Load LoRA (Quantized) and this save node."
 		)
 
@@ -333,6 +334,7 @@ def _summarize_saved_quantized_checkpoint(path):
 		comfy_quant_layers = 0
 		int4_layers = 0
 		w4a8_layers = 0
+		w5a8_layers = 0
 		w6a8_layers = 0
 		int8_layers = 0
 		with safe_open(path, framework="pt", device="cpu") as handle:
@@ -358,6 +360,8 @@ def _summarize_saved_quantized_checkpoint(path):
 							int4_layers += 1
 						elif quant_config.get("format") == "asym_w4a8_int8":
 							w4a8_layers += 1
+						elif quant_config.get("format") == "w5a8_int8":
+							w5a8_layers += 1
 						elif quant_config.get("format") == "w6a8_int8":
 							w6a8_layers += 1
 						elif quant_config.get("format") == "int8_tensorwise":
@@ -368,7 +372,8 @@ def _summarize_saved_quantized_checkpoint(path):
 		logging.info(
 			"Quantization Toolkit save: checkpoint summary "
 			f"(int8_weights={int8_weights}, weight_scales={weight_scales}, grouped_int8_scales={grouped_int8_scales}, "
-			f"int4_layers={int4_layers}, w4a8_layers={w4a8_layers}, w6a8_layers={w6a8_layers}, int8_layers={int8_layers}, "
+			f"int4_layers={int4_layers}, w4a8_layers={w4a8_layers}, w5a8_layers={w5a8_layers}, "
+			f"w6a8_layers={w6a8_layers}, int8_layers={int8_layers}, "
 			f"comfy_quant_layers={comfy_quant_layers}, total_weights={total_weights}, "
 			f"dtypes={dtype_counts})."
 		)
@@ -408,7 +413,7 @@ class INT8ModelSave:
 	FUNCTION = "save"
 	OUTPUT_NODE = True
 	CATEGORY = "loaders"
-	DESCRIPTION = "Save MODEL outputs that include Toolkit INT8, native ConvRot W4A4, W4A8, or W6A8 layers with a DynamicVRAM-safe save path."
+	DESCRIPTION = "Save MODEL outputs that include Toolkit INT8, native ConvRot W4A4, W4A8, W5A8, or W6A8 layers with a DynamicVRAM-safe save path."
 
 	def save(self, model, filename_prefix, prompt=None, extra_pnginfo=None):
 		_validate_quantized_model(model)

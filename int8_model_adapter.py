@@ -20,8 +20,10 @@ from .int8_quant import (
 	QUANTIZATION_MODE_INT4_MIXED,
 	QUANTIZATION_MODE_W4A8,
 	QUANTIZATION_MODE_W4A8_MIXED,
+	QUANTIZATION_MODE_W5A8,
 	QUANTIZATION_MODE_W6A8,
 	GROUPED_INT8_FORMATS,
+	grouped_int8_format_for_bits,
 	normalize_quantization_mode,
 	quantization_mode_is_int4,
 	quantization_mode_grouped_bits,
@@ -33,6 +35,7 @@ from .int8_quant import (
 	quantize_native_grouped_int8,
 	native_int4_available,
 	native_w4a8_available,
+	native_w5a8_available,
 	native_w6a8_available,
 	INT8_BACKEND_CHOICES,
 	DEFAULT_INT8_BACKEND,
@@ -68,6 +71,14 @@ from .quantization_policy import is_int4_compatible_linear
 from .quantization_policy import is_grouped_int8_compatible_linear
 from .quantization_policy import normalize_int4_mixed_ratio
 from .quantization_policy import select_int4_mixed_layers
+from .quantization_profiles import PROFILE_NONE
+from .quantization_profiles import fingerprint_quantization_profile
+from .quantization_profiles import get_profile_layer_spec
+from .quantization_profiles import list_quantization_profiles
+from .quantization_profiles import quantization_profile_bits
+from .quantization_profiles import resolve_quantization_profile
+from .quantization_profiles import validate_profile_model_type
+from .int8_static_combined import register_static_qkvg_install
 
 try:
 	import comfy_api.torch_helpers.torch_compile as comfy_torch_compile
@@ -591,18 +602,52 @@ def _get_source_weight(model_patcher, module_name, module, bake_loaded_loras, ba
 	return patched_weight.detach(), consumed_patch_keys, deferred_patch_keys, remaining_patch_entries
 
 
-def _quantize_linear_module(module_name, module, source_weight, quantization_mode, int4_sensitive=False):
+def _quantize_linear_module(
+	module_name,
+	module,
+	source_weight,
+	quantization_mode,
+	int4_sensitive=False,
+	quantization_profile=None,
+):
 	compute_device = _get_int8_compute_device(source_weight.device)
 	weight_work = tensor_to_int8_compute_device(source_weight, compute_device, non_blocking=True)
 	quantization_mode = normalize_quantization_mode(quantization_mode)
 	int4_mode = quantization_mode_is_int4(quantization_mode)
 	grouped_bits = quantization_mode_grouped_bits(quantization_mode)
 	grouped_format = quantization_mode_grouped_format(quantization_mode)
+	grouped_group_size = quantization_mode_grouped_group_size(quantization_mode)
 	mixed_int8_mode = quantization_mode_uses_mixed_int8(quantization_mode)
 	outlier_method = quantization_mode_outlier_method(quantization_mode)
+	profile_spec = get_profile_layer_spec(quantization_profile, module_name)
+	if profile_spec is not None:
+		profile_bits = int(profile_spec["bits"])
+		if profile_bits in (4, 5, 6):
+			int4_mode = True
+			grouped_bits = profile_bits
+			grouped_format = grouped_int8_format_for_bits(profile_bits)
+			grouped_group_size = int(profile_spec["group_size"])
+			mixed_int8_mode = False
+			outlier_method = OUTLIER_METHOD_NONE
+		else:
+			int4_mode = False
+			grouped_bits = None
+			grouped_format = None
+			grouped_group_size = None
+			mixed_int8_mode = False
+			outlier_method = (
+				OUTLIER_METHOD_CONVROT
+				if weight_work.ndim == 2 and weight_work.shape[1] % 256 == 0
+				else OUTLIER_METHOD_NONE
+			)
 
 	if _is_float8_dtype(weight_work.dtype):
 		weight_work = weight_work.to(torch.float16 if compute_device.type == "cuda" else torch.float32)
+	quant_compute_dtype = (
+		weight_work.dtype
+		if weight_work.dtype in (torch.float16, torch.bfloat16)
+		else getattr(module, "compute_dtype", torch.bfloat16)
+	)
 
 	use_low_bit = (
 		int4_mode
@@ -615,11 +660,10 @@ def _quantize_linear_module(module_name, module, source_weight, quantization_mod
 		)
 	)
 	if use_low_bit and grouped_format is not None:
-		group_size = quantization_mode_grouped_group_size(quantization_mode)
 		q_weight = quantize_native_grouped_int8(
 			weight_work,
 			bits=grouped_bits,
-			group_size=group_size,
+			group_size=grouped_group_size,
 		).to("cpu")
 		q_module = Int8TensorwiseOps.Linear(
 			module.in_features,
@@ -641,7 +685,7 @@ def _quantize_linear_module(module_name, module, source_weight, quantization_mod
 		q_module._grouped_int8_bits = grouped_bits
 		q_module.quarot_hadamard = None
 		q_module.hadanorm_sigma = None
-		q_module.compute_dtype = getattr(module, "compute_dtype", torch.bfloat16)
+		q_module.compute_dtype = quant_compute_dtype
 		q_module.dynamic_lora_entries = None
 		q_module.lora_A = None
 		q_module.lora_B = None
@@ -675,7 +719,7 @@ def _quantize_linear_module(module_name, module, source_weight, quantization_mod
 		q_module._linear_dtype = q_weight._params.linear_dtype
 		q_module.quarot_hadamard = None
 		q_module.hadanorm_sigma = None
-		q_module.compute_dtype = getattr(module, "compute_dtype", torch.bfloat16)
+		q_module.compute_dtype = quant_compute_dtype
 		q_module.dynamic_lora_entries = None
 		q_module.lora_A = None
 		q_module.lora_B = None
@@ -741,7 +785,7 @@ def _quantize_linear_module(module_name, module, source_weight, quantization_mod
 	q_module.quarot_hadamard = quarot_hadamard
 	q_module.hadanorm_sigma = hadanorm_sigma.detach().cpu() if isinstance(hadanorm_sigma, torch.Tensor) else None
 	q_module._outlier_method = outlier_method
-	q_module.compute_dtype = getattr(module, "compute_dtype", torch.bfloat16)
+	q_module.compute_dtype = quant_compute_dtype
 	q_module.dynamic_lora_entries = None
 	q_module.lora_A = None
 	q_module.lora_B = None
@@ -905,17 +949,19 @@ def _build_adapter_cache_key(
 	bake_loaded_loras,
 	fast_unsafe_targeting,
 	lora_signature,
+	quantization_profile_fingerprint,
 ):
 	if lora_signature is None:
 		lora_signature = ("no_lora_patches",)
 
 	return (
-		"v5",
+		"v6",
 		id(getattr(model_patcher, "model", None)),
 		tuple(lora_signature),
 		str(resolved_model_type),
 		str(model_type),
 		str(quantization_mode),
+		str(quantization_profile_fingerprint),
 		float(int4_mixed_ratio),
 		str(small_batch_fallback),
 		str(runtime_backend),
@@ -1418,25 +1464,27 @@ def _reset_prior_int8_object_patches(model_patcher):
 class INT8ModelAdapter:
 	@classmethod
 	def INPUT_TYPES(s):
+		profile_choices = [PROFILE_NONE, *list_quantization_profiles()]
 		return {
 			"required": {
 				"model": ("MODEL", {"tooltip": "The stock-loaded diffusion model to convert to the selected quantization mode."}),
-				"enable_quantization": (QUANTIZATION_CONTROL_CHOICES, {"default": QUANTIZATION_CONTROL_AS_NEEDED, "tooltip": "as_needed converts FP8 and floating-point inputs, but leaves MODEL inputs containing Toolkit-supported INT8, W4A4, W4A8, or W6A8 layers unchanged. always converts remaining eligible layers; bypass returns the MODEL unchanged."}),
+				"enable_quantization": (QUANTIZATION_CONTROL_CHOICES, {"default": QUANTIZATION_CONTROL_AS_NEEDED, "tooltip": "as_needed converts FP8 and floating-point inputs, but leaves MODEL inputs containing Toolkit-supported INT8, W4A4, W4A8, W5A8, or W6A8 layers unchanged. always converts remaining eligible layers; bypass returns the MODEL unchanged."}),
 				"model_type": (MODEL_TYPE_CHOICES, {"default": AUTO_MODEL_TYPE, "tooltip": "Architecture preset. Known quality-sensitive or unsafe layers remain floating-point in every mode. Auto inspects the loaded MODEL. flux2_fast_unsafe is opt-in and uses less defensive targeting. Use none only for experiments."}),
-				"quantization_mode": (QUANTIZATION_MODE_CHOICES, {"default": DEFAULT_QUANTIZATION_MODE, "tooltip": "Quantization mode. int4_mixed and int4_full use W4A4; w4a8 and w4a8_mixed use 4-bit weights with ConvRot INT8 activations; w6a8 uses 6-bit weights. All low-bit modes preserve keep-float layers."}),
+				"quantization_mode": (QUANTIZATION_MODE_CHOICES, {"default": DEFAULT_QUANTIZATION_MODE, "tooltip": "Quantization mode. int4_mixed and int4_full use W4A4; w4a8 and w4a8_mixed use 4-bit weights with ConvRot INT8 activations; w5a8 and w6a8 use 5- or 6-bit weights. A selected quantization profile overrides the mode per listed layer; use int8_convrot as the calibrated-profile fallback."}),
+				"quantization_profile": (profile_choices, {"default": PROFILE_NONE, "tooltip": "Per-layer calibrated mixed-bit recipe. Listed layers override quantization_mode; unlisted layers use quantization_mode as the fallback."}),
 				"int4_mixed_ratio": ("FLOAT", {"default": DEFAULT_INT4_MIXED_RATIO, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "Fraction of W4-compatible eligible linears kept in ConvRot INT8 for int4_mixed or w4a8_mixed. Architecture-specific sensitive layers are prioritized; the remaining budget is distributed deterministically. 0 uses the aggressive mode's full low-bit target and 1 keeps all compatible linears in INT8."}),
-				"small_batch_fallback": (SMALL_BATCH_FALLBACK_CHOICES, {"default": DEFAULT_SMALL_BATCH_FALLBACK, "tooltip": "Controls the fp16/bf16 fallback for very small activation batches on Toolkit W8A8 layers. It does not alter native W4A4 or W4A8 execution. only_small_layers is the default; always can help tiny row counts but often slows larger layers; never forces the INT8 backend."}),
+				"small_batch_fallback": (SMALL_BATCH_FALLBACK_CHOICES, {"default": DEFAULT_SMALL_BATCH_FALLBACK, "tooltip": "Controls the fp16/bf16 fallback for very small activation batches on Toolkit W8A8 layers. It does not alter native W4A4 or grouped INT8 execution. only_small_layers is the default; always can help tiny row counts but often slows larger layers; never forces the INT8 backend."}),
 				"runtime_backend": (INT8_BACKEND_CHOICES, {"default": DEFAULT_INT8_BACKEND, "tooltip": "Backend for non-ConvRot INT8 linear layers. int8_convrot always uses Comfy-Kitchen's native fused runtime. torch_int_mm is the default for other INT8 modes; triton may be faster on some shapes; triton_legacy_unsafe is diagnostic only and may be incorrect on tail shapes."}),
 				"prepack_weights": ("BOOLEAN", {"default": False, "tooltip": "Experimental runtime weight prepacking. This currently applies only to Triton INT8 layers, where it keeps an extra transposed weight buffer so output columns are read contiguously. It may improve speed but adds roughly one extra INT8 copy of each affected weight."}),
 				"bake_loaded_loras": ("BOOLEAN", {"default": True, "tooltip": "Apply existing stock LoRA weight patches, including sliced patches, before quantization, then remove the consumed patches to avoid applying them twice. If disabled, layers with pending patches are left unquantized."}),
 				"log_progress": ("BOOLEAN", {"default": True, "tooltip": "Log quantization progress and layer counts to the ComfyUI console."}),
-			}
+			},
 		}
 
 	RETURN_TYPES = ("MODEL",)
 	FUNCTION = "apply_quantization"
 	CATEGORY = "loaders"
-	DESCRIPTION = "Convert a stock-loaded diffusion MODEL to Toolkit W8A8, native ConvRot W4A4, W4A8, or W6A8. Put this after stock Load LoRA to bake loaded LoRAs before quantization."
+	DESCRIPTION = "Convert a stock-loaded diffusion MODEL to Toolkit W8A8, native ConvRot W4A4, W4A8, W5A8, W6A8, or a calibrated mixed-bit profile. Put this after stock Load LoRA to bake loaded LoRAs before quantization."
 
 	def apply_quantization(
 		self,
@@ -1444,6 +1492,7 @@ class INT8ModelAdapter:
 		enable_quantization,
 		model_type,
 		quantization_mode,
+		quantization_profile=PROFILE_NONE,
 		int4_mixed_ratio=DEFAULT_INT4_MIXED_RATIO,
 		small_batch_fallback=DEFAULT_SMALL_BATCH_FALLBACK,
 		runtime_backend=DEFAULT_INT8_BACKEND,
@@ -1467,6 +1516,9 @@ class INT8ModelAdapter:
 				return (model,)
 
 		quantization_mode = normalize_quantization_mode(quantization_mode)
+		profile = resolve_quantization_profile(quantization_profile)
+		profile_name = profile.get("name", PROFILE_NONE) if profile is not None else PROFILE_NONE
+		profile_fingerprint = fingerprint_quantization_profile(profile)
 		int4_mixed_ratio = normalize_int4_mixed_ratio(int4_mixed_ratio)
 		effective_int4_mixed_ratio = (
 			int4_mixed_ratio
@@ -1480,6 +1532,15 @@ class INT8ModelAdapter:
 			raise RuntimeError("W4A8 quantization requires ComfyUI 0.32.0 or newer with a compatible comfy-kitchen installation")
 		if quantization_mode == QUANTIZATION_MODE_W6A8 and not native_w6a8_available():
 			raise RuntimeError("W6A8 quantization requires ComfyUI with compatible comfy-kitchen grouped INT8 support")
+		if quantization_mode == QUANTIZATION_MODE_W5A8 and not native_w5a8_available():
+			raise RuntimeError("W5A8 quantization requires ComfyUI with compatible comfy-kitchen grouped INT8 support")
+		profile_bits = quantization_profile_bits(profile)
+		if 4 in profile_bits and not native_w4a8_available():
+			raise RuntimeError("The selected quantization profile requires native W4A8 support.")
+		if 5 in profile_bits and not native_w5a8_available():
+			raise RuntimeError("The selected quantization profile requires native W5A8 support.")
+		if 6 in profile_bits and not native_w6a8_available():
+			raise RuntimeError("The selected quantization profile requires native W6A8 support.")
 		if (
 			quantization_mode_grouped_bits(quantization_mode) is None
 			and quantization_mode_is_int4(quantization_mode)
@@ -1499,6 +1560,12 @@ class INT8ModelAdapter:
 			source_diffusion_model,
 			bool(log_progress),
 		)
+		validate_profile_model_type(profile, resolved_model_type)
+		if log_progress and profile is not None:
+			logging.info(
+				"Quantization Model Adapter: using calibrated quantization profile "
+				f"{profile_name!r} ({profile_fingerprint}); unlisted layers fall back to {quantization_mode}."
+			)
 		keep_float_names = quantization_preset["keep_float"]
 		int4_sensitive_names = quantization_preset["int4_sensitive"]
 		fast_unsafe_targeting = resolved_model_type == MODEL_TYPE_FLUX2_FAST_UNSAFE
@@ -1531,6 +1598,7 @@ class INT8ModelAdapter:
 			bake_loaded_loras,
 			fast_unsafe_targeting,
 			lora_signature,
+			profile_fingerprint,
 		)
 		if use_output_cache:
 			cached_model_patcher = _resolve_cached_adapter_output(output_cache.get(adapter_cache_key))
@@ -1684,6 +1752,7 @@ class INT8ModelAdapter:
 					source_weight,
 					quantization_mode,
 					int4_sensitive=module_name in int4_mixed_selected_names,
+					quantization_profile=profile,
 				)
 				model_patcher.add_object_patch(_module_patch_key(module_name), q_module)
 				for patch_key, patch_entries in remaining_patch_entries.items():
@@ -1718,6 +1787,8 @@ class INT8ModelAdapter:
 						f"outlier_adjusted={quarot_count}"
 					)
 
+		register_static_qkvg_install(model_patcher)
+
 		if "transformer_options" not in model_patcher.model_options:
 			model_patcher.model_options["transformer_options"] = {}
 		else:
@@ -1733,6 +1804,8 @@ class INT8ModelAdapter:
 			"int4_mixed_ratio": effective_int4_mixed_ratio,
 			"requested_int4_mixed_ratio": int4_mixed_ratio,
 			"int4_mixed_selected_layers": tuple(sorted(int4_mixed_selected_names)),
+			"quantization_profile": profile_name,
+			"quantization_profile_fingerprint": profile_fingerprint,
 			"small_batch_fallback": effective_small_batch_fallback,
 			"runtime_backend": effective_runtime_backend,
 			"prepack_int8_weights": bool(effective_prepack_int8_weights),
@@ -1767,6 +1840,7 @@ class INT8ModelAdapter:
 				bake_loaded_loras,
 				fast_unsafe_targeting,
 				lora_signature,
+				profile_fingerprint,
 			)
 			model_patcher.patches_uuid = uuid.uuid5(uuid.NAMESPACE_URL, repr(adapter_cache_key))
 			_remember_cached_output(source_model_patcher.model, adapter_cache_key, model_patcher)

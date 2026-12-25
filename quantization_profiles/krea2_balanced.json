@@ -1,0 +1,882 @@
+{
+  "calibration": {
+    "comfy_kitchen_version": "0.2.45",
+    "cuda_device": "NVIDIA GeForce RTX 3090",
+    "max_rows_per_layer": 256,
+    "method": "captured-activation output RMS error with greedy byte allocation",
+    "model": "krea2_turbo_bf16.safetensors",
+    "prompt_texts": [
+      "A cinematic photograph of an elderly fisherman on a stormy harbor at dusk, 85mm lens, wet wool coat, fine skin texture, rain",
+      "A detailed scientific illustration of a brass mechanical orrery on a wooden desk, warm studio lighting, sharp engraved markings",
+      "An editorial travel poster of a cliffside lighthouse, bold geometric shapes, limited navy and amber palette, crisp typography reading NORTH LIGHT"
+    ],
+    "prompts": 3,
+    "resolution": [
+      704,
+      1024
+    ],
+    "seed": 101,
+    "steps": 8,
+    "target_ratio": 0.74,
+    "torch_version": "2.11.0+cu130"
+  },
+  "description": "Calibration-derived Krea-2 block profile. Candidate formats were measured against the BF16 checkpoint using captured block inputs and exact storage sizes.",
+  "layer_counts": {
+    "w4a8": 9,
+    "w5a8": 25,
+    "w6a8": 133,
+    "w8a8": 57
+  },
+  "layers": {
+    "blocks.0.attn.gate": {
+      "bits": 4,
+      "group_size": 32
+    },
+    "blocks.0.attn.wk": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.0.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.0.attn.wq": {
+      "bits": 4,
+      "group_size": 32
+    },
+    "blocks.0.attn.wv": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.0.mlp.down": {
+      "bits": 4,
+      "group_size": 32
+    },
+    "blocks.0.mlp.gate": {
+      "bits": 4,
+      "group_size": 32
+    },
+    "blocks.0.mlp.up": {
+      "bits": 4,
+      "group_size": 32
+    },
+    "blocks.1.attn.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.1.attn.wk": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.1.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.1.attn.wq": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.1.attn.wv": {
+      "bits": 8
+    },
+    "blocks.1.mlp.down": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.1.mlp.gate": {
+      "bits": 4,
+      "group_size": 32
+    },
+    "blocks.1.mlp.up": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.10.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.10.attn.wk": {
+      "bits": 8
+    },
+    "blocks.10.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.10.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.10.attn.wv": {
+      "bits": 8
+    },
+    "blocks.10.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.10.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.10.mlp.up": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.11.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.11.attn.wk": {
+      "bits": 8
+    },
+    "blocks.11.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.11.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.11.attn.wv": {
+      "bits": 8
+    },
+    "blocks.11.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.11.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.11.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.12.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.12.attn.wk": {
+      "bits": 8
+    },
+    "blocks.12.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.12.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.12.attn.wv": {
+      "bits": 8
+    },
+    "blocks.12.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.12.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.12.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.13.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.13.attn.wk": {
+      "bits": 8
+    },
+    "blocks.13.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.13.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.13.attn.wv": {
+      "bits": 8
+    },
+    "blocks.13.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.13.mlp.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.13.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.14.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.14.attn.wk": {
+      "bits": 8
+    },
+    "blocks.14.attn.wo": {
+      "bits": 8
+    },
+    "blocks.14.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.14.attn.wv": {
+      "bits": 8
+    },
+    "blocks.14.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.14.mlp.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.14.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.15.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.15.attn.wk": {
+      "bits": 8
+    },
+    "blocks.15.attn.wo": {
+      "bits": 8
+    },
+    "blocks.15.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.15.attn.wv": {
+      "bits": 8
+    },
+    "blocks.15.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.15.mlp.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.15.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.16.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.16.attn.wk": {
+      "bits": 8
+    },
+    "blocks.16.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.16.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.16.attn.wv": {
+      "bits": 8
+    },
+    "blocks.16.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.16.mlp.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.16.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.17.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.17.attn.wk": {
+      "bits": 8
+    },
+    "blocks.17.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.17.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.17.attn.wv": {
+      "bits": 8
+    },
+    "blocks.17.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.17.mlp.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.17.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.18.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.18.attn.wk": {
+      "bits": 8
+    },
+    "blocks.18.attn.wo": {
+      "bits": 8
+    },
+    "blocks.18.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.18.attn.wv": {
+      "bits": 8
+    },
+    "blocks.18.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.18.mlp.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.18.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.19.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.19.attn.wk": {
+      "bits": 8
+    },
+    "blocks.19.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.19.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.19.attn.wv": {
+      "bits": 8
+    },
+    "blocks.19.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.19.mlp.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.19.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.2.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.2.attn.wk": {
+      "bits": 8
+    },
+    "blocks.2.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.2.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.2.attn.wv": {
+      "bits": 8
+    },
+    "blocks.2.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.2.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.2.mlp.up": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.20.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.20.attn.wk": {
+      "bits": 8
+    },
+    "blocks.20.attn.wo": {
+      "bits": 8
+    },
+    "blocks.20.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.20.attn.wv": {
+      "bits": 8
+    },
+    "blocks.20.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.20.mlp.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.20.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.21.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.21.attn.wk": {
+      "bits": 8
+    },
+    "blocks.21.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.21.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.21.attn.wv": {
+      "bits": 8
+    },
+    "blocks.21.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.21.mlp.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.21.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.22.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.22.attn.wk": {
+      "bits": 8
+    },
+    "blocks.22.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.22.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.22.attn.wv": {
+      "bits": 8
+    },
+    "blocks.22.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.22.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.22.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.23.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.23.attn.wk": {
+      "bits": 8
+    },
+    "blocks.23.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.23.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.23.attn.wv": {
+      "bits": 8
+    },
+    "blocks.23.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.23.mlp.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.23.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.24.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.24.attn.wk": {
+      "bits": 8
+    },
+    "blocks.24.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.24.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.24.attn.wv": {
+      "bits": 8
+    },
+    "blocks.24.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.24.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.24.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.25.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.25.attn.wk": {
+      "bits": 8
+    },
+    "blocks.25.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.25.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.25.attn.wv": {
+      "bits": 8
+    },
+    "blocks.25.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.25.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.25.mlp.up": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.26.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.26.attn.wk": {
+      "bits": 8
+    },
+    "blocks.26.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.26.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.26.attn.wv": {
+      "bits": 8
+    },
+    "blocks.26.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.26.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.26.mlp.up": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.27.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.27.attn.wk": {
+      "bits": 8
+    },
+    "blocks.27.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.27.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.27.attn.wv": {
+      "bits": 8
+    },
+    "blocks.27.mlp.down": {
+      "bits": 4,
+      "group_size": 32
+    },
+    "blocks.27.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.27.mlp.up": {
+      "bits": 4,
+      "group_size": 32
+    },
+    "blocks.3.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.3.attn.wk": {
+      "bits": 8
+    },
+    "blocks.3.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.3.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.3.attn.wv": {
+      "bits": 8
+    },
+    "blocks.3.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.3.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.3.mlp.up": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.4.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.4.attn.wk": {
+      "bits": 8
+    },
+    "blocks.4.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.4.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.4.attn.wv": {
+      "bits": 8
+    },
+    "blocks.4.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.4.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.4.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.5.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.5.attn.wk": {
+      "bits": 8
+    },
+    "blocks.5.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.5.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.5.attn.wv": {
+      "bits": 8
+    },
+    "blocks.5.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.5.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.5.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.6.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.6.attn.wk": {
+      "bits": 8
+    },
+    "blocks.6.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.6.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.6.attn.wv": {
+      "bits": 8
+    },
+    "blocks.6.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.6.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.6.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.7.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.7.attn.wk": {
+      "bits": 8
+    },
+    "blocks.7.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.7.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.7.attn.wv": {
+      "bits": 8
+    },
+    "blocks.7.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.7.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.7.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.8.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.8.attn.wk": {
+      "bits": 8
+    },
+    "blocks.8.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.8.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.8.attn.wv": {
+      "bits": 8
+    },
+    "blocks.8.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.8.mlp.gate": {
+      "bits": 5,
+      "group_size": 64
+    },
+    "blocks.8.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.9.attn.gate": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.9.attn.wk": {
+      "bits": 8
+    },
+    "blocks.9.attn.wo": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.9.attn.wq": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.9.attn.wv": {
+      "bits": 8
+    },
+    "blocks.9.mlp.down": {
+      "bits": 6,
+      "group_size": 64
+    },
+    "blocks.9.mlp.gate": {
+      "bits": 4,
+      "group_size": 32
+    },
+    "blocks.9.mlp.up": {
+      "bits": 6,
+      "group_size": 64
+    }
+  },
+  "model_type": "krea2",
+  "name": "krea2_balanced",
+  "projected_block_bytes": 8995340864,
+  "projected_relative_rms": {
+    "max_relative_rms": 0.030884655192494392,
+    "mean_relative_rms": 0.014768940731300972,
+    "median_relative_rms": 0.014148514717817307,
+    "p95_relative_rms": 0.02691735327243805
+  },
+  "schema": 1,
+  "target_block_bytes": 8999776092
+}

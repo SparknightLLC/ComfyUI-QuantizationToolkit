@@ -2,7 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
-<details open><summary>2.5.2 - 18 December 2026</summary>
+<details open><summary>2.6.0 - 24 December 2026</summary>
+
+### Added
+
+- Added native W5A8 conversion, loading, saving, LoRA requantization, and lazy compile support.
+- Added validated mixed-bit quantization profiles with per-layer W4A8, W5A8, W6A8, and ConvRot W8A8 assignments, plus a reproducible Krea 2 calibration tool.
+- Added the calibration-derived `krea2_balanced` profile: 57 W8A8, 133 W6A8, 25 W5A8, and 9 W4A8 layers, projecting 8.38 GiB of block weights versus 11.33 GiB for ConvRot W8A8.
+- Added runtime activation-space Dynamic LoRA deltas for grouped W4A8, W5A8, and W6A8 layers.
+- Added resident static-weight Q/K/V/gate projection fusion for Krea 2 ConvRot W8A8 models, including Dynamic LoRA support and automatic fallback when offload, hooks, or incompatible layouts prevent fusion.
+
+### Changed
+
+- Eligible Krea 2 ConvRot W8A8 models now combine the Q/K/V/gate projections when weights are fully resident; Dynamic VRAM, low-VRAM, hooked, and non-ConvRot paths continue using separate layer execution.
+- Dynamic LoRA now uses comfy-kitchen's shared bypass operator when available, keeping compiled dimensions in the activation dtype and releasing runtime LoRA tensors when modules move off-device.
+
+### Fixed
+
+- Grouped W4A8/W5A8/W6A8 layers now return the activation dtype in eager and compiled execution, preventing mixed-bit Krea 2 attention projections from producing mismatched Q/K/V dtypes when quantized from FP8.
+- Native `.comfy_quant` W4A8/W5A8/W6A8 checkpoints loaded through ComfyUI's `MixedPrecisionOps` now route grouped linear dispatch through the Toolkit's compiler-safe custom operator, preventing Quantized Lazy Torch Compile from tracing into comfy-kitchen's CUDA stream handle.
+
+</details>
+
+<details><summary>2.5.2 - 18 December 2026</summary>
 
 ### Fixed
 

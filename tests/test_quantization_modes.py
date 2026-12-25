@@ -32,6 +32,8 @@ class QuantizationModeTests(unittest.TestCase):
 			"int4_sensitive_names": list(quant.Int8TensorwiseOps.int4_sensitive_names),
 			"int4_mixed_selected_names": set(quant.Int8TensorwiseOps.int4_mixed_selected_names),
 			"int4_mixed_ratio": quant.Int8TensorwiseOps.int4_mixed_ratio,
+			"quantization_profile": quant.Int8TensorwiseOps.quantization_profile,
+			"quantization_profile_name": quant.Int8TensorwiseOps.quantization_profile_name,
 		}
 		quant.Int8TensorwiseOps.reset_otf_progress()
 
@@ -87,6 +89,51 @@ class QuantizationModeTests(unittest.TestCase):
 			lora_b,
 		).to(base_output.dtype)
 		torch.testing.assert_close(actual, expected, rtol=0.02, atol=0.02)
+
+	@unittest.skipUnless(quant._NATIVE_W5A8_AVAILABLE, "Native ComfyUI W5A8 support is unavailable")
+	def test_grouped_int8_uses_activation_space_dynamic_lora_delta(self):
+		module = quant.Int8TensorwiseOps.Linear(256, 16, bias=False, device="cpu", dtype=torch.float32)
+		q_weight = quant.quantize_native_w5a8(torch.randn(16, 256), group_size=64)
+		module.weight = torch.nn.Parameter(q_weight, requires_grad=False)
+		module.weight_scale = None
+		module._is_quantized = True
+		module._quant_format = quant.W5A8_FORMAT
+		module._grouped_int8_bits = 5
+		module._w4a8_group_size = 64
+
+		x = torch.randn(3, 256, dtype=torch.float32)
+		lora_a = torch.randn(4, 256, dtype=torch.float32)
+		lora_b = torch.randn(16, 4, dtype=torch.float32)
+		module.dynamic_lora_entries = [{"A": lora_a, "B": lora_b, "offset": None}]
+		base_output = torch.randn(3, 16, dtype=torch.float32)
+
+		with mock.patch.object(quant, "native_w4a8_linear", return_value=base_output.clone()) as grouped_linear:
+			actual = module(x)
+
+		grouped_linear.assert_called_once()
+		expected = base_output + torch.nn.functional.linear(
+			torch.nn.functional.linear(x, lora_a),
+			lora_b,
+		)
+		torch.testing.assert_close(actual, expected)
+
+	def test_native_grouped_module_attaches_dynamic_lora_forward_hook(self):
+		class NativeGroupedLinear(nn.Module):
+			def __init__(self):
+				super().__init__()
+				self.quant_format = quant.W5A8_FORMAT
+
+			def forward(self, x):
+				return torch.zeros((*x.shape[:-1], 4), dtype=x.dtype, device=x.device)
+
+		module = NativeGroupedLinear()
+		self.assertTrue(quant._ensure_native_dynamic_lora_runtime(module))
+		x = torch.ones(2, 3, dtype=torch.bfloat16)
+		lora_a = torch.ones(2, 3, dtype=torch.bfloat16)
+		lora_b = torch.ones(4, 2, dtype=torch.bfloat16)
+		module.dynamic_lora_entries = [{"A": lora_a, "B": lora_b, "offset": None}]
+		output = module(x)
+		torch.testing.assert_close(output, torch.full((2, 4), 6.0, dtype=torch.bfloat16))
 
 	def test_linear_cast_cleanup_runs_when_execution_raises(self):
 		for quant_format, kernel_owner, kernel_name in (
@@ -352,6 +399,111 @@ class QuantizationModeTests(unittest.TestCase):
 
 		self.assertEqual(len(source_block.layer.dynamic_lora_entries), 1)
 
+	@unittest.skipUnless(
+		quant._comfy_kitchen_lora_bypass is not None,
+		"comfy-kitchen lora_bypass is unavailable",
+	)
+	def test_dynamic_lora_composition_uses_kitchen_bypass_in_activation_dtype(self):
+		class DiffusionModel(nn.Module):
+			def __init__(self):
+				super().__init__()
+				self.dtype = torch.bfloat16
+				self.layer = nn.Linear(4, 3, bias=False, dtype=torch.bfloat16)
+				self.layer.quant_format = "int8_tensorwise"
+
+		diffusion_model = DiffusionModel()
+		lora_up = torch.randn(3, 2, dtype=torch.float32)
+		lora_down = torch.randn(2, 4, dtype=torch.float32)
+		adapter = quant.LoRAAdapter(
+			[],
+			(lora_up, lora_down, None, None, None, None),
+		)
+		quant.DynamicLoRAHook().apply_composition(diffusion_model, [{
+			"name": "bf16-cast.safetensors",
+			"strength": 1.0,
+			"patches": {"diffusion_model.layer.weight": adapter},
+			"patch_uuid": "bf16-cast-test",
+		}])
+
+		entry = diffusion_model.layer.dynamic_lora_entries[0]
+		self.assertEqual(entry["A"].dtype, torch.float32)
+		self.assertEqual(entry["B"].dtype, torch.float32)
+		x = torch.randn(2, 4, dtype=torch.bfloat16)
+		with mock.patch.object(
+			quant,
+			"_comfy_kitchen_lora_bypass",
+			wraps=quant._comfy_kitchen_lora_bypass,
+		) as bypass:
+			output = diffusion_model.layer(x)
+		self.assertEqual(output.dtype, torch.bfloat16)
+		self.assertEqual(bypass.call_args.args[0].dtype, torch.bfloat16)
+		self.assertEqual(bypass.call_args.args[4].dtype, torch.bfloat16)
+
+	def test_dynamic_lora_holder_updates_device_dtype_and_drops_cached_copies(self):
+		entries = [{
+			"A": torch.ones(2, 4, dtype=torch.float32),
+			"B": torch.ones(3, 2, dtype=torch.float32),
+			"_A_cached": torch.ones(2, 4, dtype=torch.float32),
+			"_B_cached": torch.ones(3, 2, dtype=torch.float32),
+		}]
+		holder = quant._DynamicLoraEntryHolder()
+		holder.entries = entries
+
+		holder._apply(lambda tensor: tensor.to(dtype=torch.bfloat16))
+
+		self.assertEqual(entries[0]["A"].dtype, torch.bfloat16)
+		self.assertEqual(entries[0]["B"].dtype, torch.bfloat16)
+		self.assertNotIn("_A_cached", entries[0])
+		self.assertNotIn("_B_cached", entries[0])
+
+	def test_dynamic_lora_holder_moves_entries_with_module_to_and_clears_on_removal(self):
+		module = nn.Linear(4, 3, bias=False, dtype=torch.float32)
+		entries = [{
+			"A": torch.ones(2, 4, dtype=torch.float32),
+			"B": torch.ones(3, 2, dtype=torch.float32),
+			"_A_cached": torch.ones(2, 4, dtype=torch.float32),
+		}]
+		quant._set_dynamic_lora_entries(module, entries)
+
+		module.to(dtype=torch.bfloat16)
+
+		self.assertEqual(module.dynamic_lora_entries[0]["A"].dtype, torch.bfloat16)
+		self.assertEqual(module.dynamic_lora_entries[0]["B"].dtype, torch.bfloat16)
+		self.assertNotIn("_A_cached", module.dynamic_lora_entries[0])
+		quant._set_dynamic_lora_entries(module, None)
+		self.assertIsNone(module.dynamic_lora_entries)
+		holder = getattr(module, quant._DYNAMIC_LORA_HOLDER_ATTRIBUTE, None)
+		self.assertEqual(holder.entries, [])
+
+	def test_dynamic_lora_delta_fallback_preserves_raw_factor_precision(self):
+		x = torch.randn(2, 4, dtype=torch.bfloat16)
+		y = torch.randn(2, 3, dtype=torch.bfloat16)
+		lora_a = torch.randn(2, 4, dtype=torch.float32)
+		lora_b = torch.randn(3, 2, dtype=torch.float32)
+		dtypes = []
+		original_linear = quant.F.linear
+
+		def recording_linear(input_tensor, weight, *args, **kwargs):
+			dtypes.append((input_tensor.dtype, weight.dtype))
+			return original_linear(input_tensor, weight, *args, **kwargs)
+
+		with (
+			mock.patch.object(quant, "_comfy_kitchen_lora_bypass", None),
+			mock.patch.object(quant.F, "linear", side_effect=recording_linear),
+		):
+			output = quant.apply_dynamic_lora_delta(
+				x_input=x,
+				y=y.clone(),
+				lora_A=None,
+				lora_B=None,
+				lora_alpha=None,
+				lora_entries=[{"A": lora_a, "B": lora_b, "offset": None}],
+				device=torch.device("cpu"),
+			)
+
+		self.assertEqual(output.dtype, torch.bfloat16)
+		self.assertEqual(dtypes, [(torch.float32, torch.float32)] * 2)
+
 	def test_legacy_modes_are_not_exposed_or_normalized(self):
 		for mode in ("none", "convrot", "quarot", "hadanorm"):
 			self.assertNotIn(mode, quant.QUANTIZATION_MODE_CHOICES)
@@ -361,6 +513,7 @@ class QuantizationModeTests(unittest.TestCase):
 		for quantization_mode in (
 			quant.QUANTIZATION_MODE_W4A8,
 			quant.QUANTIZATION_MODE_W4A8_MIXED,
+			quant.QUANTIZATION_MODE_W5A8,
 			quant.QUANTIZATION_MODE_W6A8,
 		):
 			with self.subTest(quantization_mode=quantization_mode):
@@ -373,7 +526,9 @@ class QuantizationModeTests(unittest.TestCase):
 
 		self.assertEqual(quant.quantization_mode_grouped_bits(quant.QUANTIZATION_MODE_W4A8), 4)
 		self.assertEqual(quant.quantization_mode_grouped_bits(quant.QUANTIZATION_MODE_W4A8_MIXED), 4)
+		self.assertEqual(quant.quantization_mode_grouped_bits(quant.QUANTIZATION_MODE_W5A8), 5)
 		self.assertEqual(quant.quantization_mode_grouped_bits(quant.QUANTIZATION_MODE_W6A8), 6)
+		self.assertEqual(quant.quantization_mode_grouped_format(quant.QUANTIZATION_MODE_W5A8), quant.W5A8_FORMAT)
 		self.assertEqual(quant.quantization_mode_grouped_format(quant.QUANTIZATION_MODE_W6A8), quant.W6A8_FORMAT)
 		self.assertTrue(quant.quantization_mode_uses_mixed_int8(quant.QUANTIZATION_MODE_W4A8_MIXED))
 
@@ -452,6 +607,40 @@ class QuantizationModeTests(unittest.TestCase):
 		)
 		self.assertEqual(requantized._layout_cls, "AsymW4A8Int8Layout")
 		self.assertEqual(tuple(requantized._qdata.shape), (8, 192))
+
+	@unittest.skipUnless(quant._NATIVE_W5A8_AVAILABLE, "Native ComfyUI W5A8 support is unavailable")
+	def test_native_w5a8_state_dict_round_trip_and_requantization(self):
+		q_weight = quant.quantize_native_w5a8(torch.randn(8, 256, dtype=torch.float32))
+		module = quant.Int8TensorwiseOps.Linear(256, 8, bias=False, device="cpu", dtype=torch.float32)
+		module.weight = torch.nn.Parameter(q_weight, requires_grad=False)
+		module.weight_scale = None
+		module._is_quantized = True
+		module._quant_format = quant.W5A8_FORMAT
+		module._convrot_groupsize = q_weight._params.convrot_groupsize
+		module._w4a8_group_size = q_weight._params.group_size
+		module._grouped_int8_bits = 5
+
+		state_dict = module.state_dict()
+		self.assertEqual(tuple(state_dict["weight"].shape), (8, 160))
+		self.assertEqual(state_dict["weight_s_rel"].shape, (8, 4))
+		self.assertNotIn("weight_codebook", state_dict)
+		quant_config = quant._decode_comfy_quant_config(state_dict["comfy_quant"])
+		self.assertEqual(quant_config["format"], quant.W5A8_FORMAT)
+		self.assertEqual(quant_config["group_size"], 64)
+
+		loaded = quant.Int8TensorwiseOps.Linear(256, 8, bias=False, device="cpu", dtype=torch.float32)
+		loaded.load_state_dict(state_dict, strict=False)
+		self.assertEqual(loaded._quant_format, quant.W5A8_FORMAT)
+		self.assertEqual(loaded._grouped_int8_bits, 5)
+		self.assertEqual(loaded.weight._layout_cls, "AsymW4A8Int8Layout")
+
+		requantized = loaded.set_weight(
+			loaded.convert_weight(loaded.weight) + 0.01,
+			seed=17,
+			return_weight=True,
+		)
+		self.assertEqual(requantized._layout_cls, "AsymW4A8Int8Layout")
+		self.assertEqual(tuple(requantized._qdata.shape), (8, 160))
 
 	@unittest.skipUnless(quant._NATIVE_INT4_AVAILABLE, "Native ComfyUI INT4 layout is unavailable")
 	def test_native_int4_state_dict_round_trip(self):
@@ -624,6 +813,74 @@ class QuantizationModeTests(unittest.TestCase):
 		self.assertEqual(module._quant_format, quant.W6A8_FORMAT)
 		self.assertEqual(module._grouped_int8_bits, 6)
 		self.assertEqual(module.weight._layout_cls, "AsymW4A8Int8Layout")
+
+	@unittest.skipUnless(quant._NATIVE_W5A8_AVAILABLE, "Native ComfyUI W5A8 support is unavailable")
+	def test_w5a8_on_the_fly_uses_native_layout(self):
+		quant.Int8TensorwiseOps.dynamic_quantize = True
+		quant.Int8TensorwiseOps._is_prequantized = False
+		quant.Int8TensorwiseOps.quantization_mode = quant.QUANTIZATION_MODE_W5A8
+		quant.Int8TensorwiseOps.keep_float_names = []
+		quant.Int8TensorwiseOps.quantization_profile = None
+
+		module = quant.Int8TensorwiseOps.Linear(256, 8, bias=False, device="cpu", dtype=torch.float32)
+		module._load_from_state_dict(
+			{"bulk.weight": torch.randn(8, 256)},
+			"bulk.",
+			{},
+			False,
+			[],
+			[],
+			[],
+		)
+
+		self.assertEqual(module._quant_format, quant.W5A8_FORMAT)
+		self.assertEqual(module._grouped_int8_bits, 5)
+		self.assertEqual(module._w4a8_group_size, 64)
+		self.assertEqual(module.weight._layout_cls, "AsymW4A8Int8Layout")
+
+	@unittest.skipUnless(quant._NATIVE_W5A8_AVAILABLE, "Native ComfyUI W5A8 support is unavailable")
+	def test_quantization_profile_overrides_on_the_fly_mode_per_layer(self):
+		profiles = importlib.import_module(f"{PACKAGE_NAME}.quantization_profiles")
+		profile = profiles.validate_quantization_profile({
+			"name": "unit-test",
+			"layers": {
+				"low": {"bits": 5, "group_size": 64},
+				"high": {"bits": 8},
+			},
+		})
+		quant.Int8TensorwiseOps.dynamic_quantize = True
+		quant.Int8TensorwiseOps._is_prequantized = False
+		quant.Int8TensorwiseOps.quantization_mode = quant.QUANTIZATION_MODE_W4A8_MIXED
+		quant.Int8TensorwiseOps.int4_sensitive_names = ["low"]
+		quant.Int8TensorwiseOps.int4_mixed_selected_names = {"low"}
+		quant.Int8TensorwiseOps.keep_float_names = []
+		quant.Int8TensorwiseOps.quantization_profile = profile
+
+		def load_layer(name):
+			module = quant.Int8TensorwiseOps.Linear(256, 8, bias=False, device="cpu", dtype=torch.float32)
+			module._load_from_state_dict(
+				{f"{name}.weight": torch.randn(8, 256)},
+				f"{name}.",
+				{},
+				False,
+				[],
+				[],
+				[],
+			)
+			return module
+
+		low = load_layer("low")
+		self.assertEqual(low._quant_format, quant.W5A8_FORMAT)
+		self.assertEqual(low._grouped_int8_bits, 5)
+		self.assertEqual(low._w4a8_group_size, 64)
+
+		high = load_layer("high")
+		self.assertEqual(high._quant_format, "int8_tensorwise")
+		self.assertEqual(quant._get_module_outlier_method(high), quant.OUTLIER_METHOD_CONVROT)
+
+		fallback = load_layer("unlisted")
+		self.assertEqual(fallback._quant_format, quant.W4A8_FORMAT)
+		self.assertEqual(fallback._grouped_int8_bits, 4)
 
 	def test_model_adapter_quantizes_w6a8_and_w4a8_mixed(self):
 		def quantize(mode, int4_sensitive=False):
@@ -921,8 +1178,10 @@ class QuantizationModeTests(unittest.TestCase):
 		self.assertEqual(selected, {"layers.0.proj.qkv"})
 
 	def test_public_quantization_inputs_do_not_use_legacy_int8_names(self):
-		adapter_inputs = model_adapter.INT8ModelAdapter.INPUT_TYPES()["required"]
-		loader_inputs = loader.UNetLoaderINTW8A8.INPUT_TYPES()["required"]
+		adapter_definition = model_adapter.INT8ModelAdapter.INPUT_TYPES()
+		loader_definition = loader.UNetLoaderINTW8A8.INPUT_TYPES()
+		adapter_inputs = adapter_definition["required"]
+		loader_inputs = loader_definition["required"]
 
 		self.assertIn("enable_quantization", adapter_inputs)
 		self.assertNotIn("enable_int8", adapter_inputs)
@@ -936,10 +1195,12 @@ class QuantizationModeTests(unittest.TestCase):
 				model_adapter.QUANTIZATION_CONTROL_CHOICES,
 				{
 					"default": model_adapter.QUANTIZATION_CONTROL_AS_NEEDED,
-					"tooltip": "as_needed converts FP8 and floating-point inputs, but leaves MODEL inputs containing Toolkit-supported INT8, W4A4, W4A8, or W6A8 layers unchanged. always converts remaining eligible layers; bypass returns the MODEL unchanged.",
+					"tooltip": "as_needed converts FP8 and floating-point inputs, but leaves MODEL inputs containing Toolkit-supported INT8, W4A4, W4A8, W5A8, or W6A8 layers unchanged. always converts remaining eligible layers; bypass returns the MODEL unchanged.",
 				},
 			),
 		)
+		self.assertIn("quantization_profile", adapter_definition["required"])
+		self.assertIn("quantization_profile", loader_definition["required"])
 		self.assertEqual(adapter_inputs["int4_mixed_ratio"][1]["default"], 0.2)
 		self.assertEqual(loader_inputs["int4_mixed_ratio"][1]["default"], 0.2)
 		self.assertEqual(model_adapter.INT8ModelAdapter.FUNCTION, "apply_quantization")

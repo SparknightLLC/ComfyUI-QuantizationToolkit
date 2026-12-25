@@ -119,7 +119,7 @@ class QuantizedLoraNodeTests(unittest.TestCase):
 		def load_lora(data, key_map, log_missing=True):
 			return {"diffusion_model.block.weight": adapters[data]}
 
-		for quantization_format in ("int8_tensorwise", "convrot_w4a4", "asym_w4a8_int8", "w6a8_int8"):
+		for quantization_format in ("int8_tensorwise", "convrot_w4a4", "asym_w4a8_int8", "w5a8_int8", "w6a8_int8"):
 			with self.subTest(quantization_format=quantization_format):
 				model = ModelPatcher(quantization_format)
 				loras = {
@@ -287,15 +287,17 @@ class QuantizedLoraNodeTests(unittest.TestCase):
 			[(adapter_a, 0.75), (adapter_z, 0.5)],
 		)
 
-	def test_dynamic_mode_falls_back_to_standard_patches_for_mixed_precision_layers(self):
+	def test_dynamic_mode_routes_grouped_int8_to_runtime_patches(self):
 		int8_module = SimpleNamespace(quant_format="int8_tensorwise")
 		w4a8_module = SimpleNamespace(quant_format="asym_w4a8_int8")
+		w5a8_module = SimpleNamespace(quant_format="w5a8_int8")
 		w6a8_module = SimpleNamespace(quant_format="w6a8_int8")
 		fp8_module = SimpleNamespace(quant_format="float8_e4m3fn")
 		model_patcher = SimpleNamespace(
 			object_patches={
 				"diffusion_model.int8_layer": int8_module,
 				"diffusion_model.w4a8_layer": w4a8_module,
+				"diffusion_model.w5a8_layer": w5a8_module,
 				"diffusion_model.w6a8_layer": w6a8_module,
 				"diffusion_model.fp8_layer": fp8_module,
 			},
@@ -306,6 +308,7 @@ class QuantizedLoraNodeTests(unittest.TestCase):
 		patch_dict = {
 			"diffusion_model.int8_layer.weight": int8_adapter,
 			"diffusion_model.w4a8_layer.weight": int8_adapter,
+			"diffusion_model.w5a8_layer.weight": int8_adapter,
 			"diffusion_model.w6a8_layer.weight": int8_adapter,
 			"diffusion_model.fp8_layer.weight": fp8_adapter,
 		}
@@ -316,30 +319,21 @@ class QuantizedLoraNodeTests(unittest.TestCase):
 			module_cache={},
 		)
 
-		self.assertEqual(dynamic_patches, {"diffusion_model.int8_layer.weight": int8_adapter})
+		self.assertEqual(
+			dynamic_patches,
+			{
+				"diffusion_model.int8_layer.weight": int8_adapter,
+				"diffusion_model.w4a8_layer.weight": int8_adapter,
+				"diffusion_model.w5a8_layer.weight": int8_adapter,
+				"diffusion_model.w6a8_layer.weight": int8_adapter,
+			},
+		)
 		self.assertEqual(
 			static_patches,
 			{
-				"diffusion_model.w4a8_layer.weight": int8_adapter,
-				"diffusion_model.w6a8_layer.weight": int8_adapter,
 				"diffusion_model.fp8_layer.weight": fp8_adapter,
 			},
 		)
-
-	def test_dynamic_mode_warns_when_grouped_int8_uses_standard_fallback(self):
-		model_patcher = SimpleNamespace(
-			object_patches={
-				"diffusion_model.block": SimpleNamespace(quant_format="asym_w4a8_int8"),
-			},
-			object_patches_backup={},
-			model=SimpleNamespace(diffusion_model=SimpleNamespace(modules=lambda: ())),
-		)
-
-		with self.assertLogs(level="WARNING") as captured:
-			lora_dynamic._warn_if_w4a8_dynamic_fallback(model_patcher)
-
-		self.assertIn("W4A8/W6A8 runtime patching is not supported", captured.output[0])
-		self.assertIn("Standard LoRA patch path", captured.output[0])
 
 	def test_fibo2_lora_compat_splits_fused_qkv_w13_and_maps_output(self):
 		diffusion_model = SimpleNamespace(

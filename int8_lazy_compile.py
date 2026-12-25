@@ -361,8 +361,8 @@ def _has_native_int4_modules(model_patcher):
 def _has_grouped_int8_modules(model_patcher):
 	def is_grouped_int8(module):
 		return (
-			getattr(module, "_quant_format", None) in ("asym_w4a8_int8", "w6a8_int8")
-			or getattr(module, "quant_format", None) in ("asym_w4a8_int8", "w6a8_int8")
+			getattr(module, "_quant_format", None) in ("asym_w4a8_int8", "w5a8_int8", "w6a8_int8")
+			or getattr(module, "quant_format", None) in ("asym_w4a8_int8", "w5a8_int8", "w6a8_int8")
 		)
 
 	for object_patch_map_name in ("object_patches", "object_patches_backup"):
@@ -428,13 +428,13 @@ def _build_native_int4_compile_info():
 	)
 
 
-def _build_w4a8_compile_warning():
+def _build_w4a8_compile_warning(install_error=None):
 	return (
-		"Quantized Lazy Torch Compile: W4A8/W6A8 detected; torch.compile was not applied.\n"
+		"Quantized Lazy Torch Compile: W4A8/W5A8/W6A8 detected; torch.compile was not applied.\n"
 		f"  Installed comfy-kitchen version: {_get_comfy_kitchen_version()}\n"
 		"  Upstream limitation: AsymW4A8Int8Layout does not expose a compiler-safe "
 		"w4a8_int8_linear torch.library custom operator with a FakeTensor implementation.\n"
-		f"  Toolkit compatibility shim: unavailable ({w4a8_compile_compat.get_compile_support_error()})\n"
+		f"  Toolkit compatibility shim: unavailable ({install_error or w4a8_compile_compat.get_compile_support_error()})\n"
 		"  Result: this MODEL is returned uncompiled and will use the native eager grouped INT8 runtime."
 	)
 
@@ -446,7 +446,7 @@ def _build_w4a8_compile_info():
 	else:
 		support_label = "temporary Toolkit custom-op shim"
 	return (
-		"Quantized Lazy Torch Compile: W4A8/W6A8 compile support enabled "
+		"Quantized Lazy Torch Compile: W4A8/W5A8/W6A8 compile support enabled "
 		f"via {support_label} (comfy-kitchen {_get_comfy_kitchen_version()})."
 	)
 
@@ -869,6 +869,15 @@ class INT8LazyTorchCompile:
 			_remove_compile_wrappers(model_patcher)
 			logging.warning(_build_w4a8_compile_warning())
 			return (model_patcher,)
+		if has_w4a8:
+			w4a8_install_status = w4a8_compile_compat.install()
+			if w4a8_install_status == w4a8_compile_compat.STATUS_UNAVAILABLE:
+				model_patcher = _clone_for_lazy_compile(model, disable_dynamic_vram, verbose)
+				_remove_compile_wrappers(model_patcher)
+				logging.warning(
+					_build_w4a8_compile_warning(w4a8_compile_compat.get_install_error())
+				)
+				return (model_patcher,)
 		if has_w4a8 and verbose:
 			logging.info(_build_w4a8_compile_info())
 

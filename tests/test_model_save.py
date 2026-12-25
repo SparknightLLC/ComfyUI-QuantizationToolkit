@@ -49,7 +49,7 @@ class ModelSaveTests(unittest.TestCase):
 		model_save._validate_quantized_model(model_patcher)
 
 	def test_pending_grouped_int8_object_patches_are_accepted(self):
-		for quant_format in ("asym_w4a8_int8", "w6a8_int8"):
+		for quant_format in ("asym_w4a8_int8", "w5a8_int8", "w6a8_int8"):
 			with self.subTest(quant_format=quant_format):
 				quantized_module = torch.nn.Linear(4, 4, bias=False)
 				quantized_module._is_quantized = True

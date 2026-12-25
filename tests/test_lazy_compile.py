@@ -92,7 +92,7 @@ class LazyCompileTests(unittest.TestCase):
 		self.assertTrue(lazy_compile._has_native_int4_modules(model_patcher))
 
 	def test_grouped_int8_object_patches_are_detected(self):
-		for quant_format in ("asym_w4a8_int8", "w6a8_int8"):
+		for quant_format in ("asym_w4a8_int8", "w5a8_int8", "w6a8_int8"):
 			with self.subTest(quant_format=quant_format):
 				grouped_module = torch.nn.Linear(4, 4)
 				grouped_module._quant_format = quant_format
@@ -115,7 +115,7 @@ class LazyCompileTests(unittest.TestCase):
 
 		self.assertIn("Installed comfy-kitchen version: 0.2.28", message)
 		self.assertIn("AsymW4A8Int8Layout", message)
-		self.assertIn("W4A8/W6A8", message)
+		self.assertIn("W4A8/W5A8/W6A8", message)
 		self.assertIn("torch.library custom operator", message)
 		self.assertIn("FakeTensor implementation", message)
 		self.assertIn("test registration failure", message)
@@ -441,24 +441,30 @@ class LazyCompileTests(unittest.TestCase):
 		compile_wrapper = object()
 
 		with mock.patch.object(lazy_compile.w4a8_compile_compat, "is_compile_supported", return_value=True):
-			with mock.patch.object(lazy_compile, "_make_lazy_compile_wrapper", return_value=compile_wrapper):
-				with mock.patch.object(lazy_compile, "_cleanup_compile_memory"):
-					with mock.patch.object(lazy_compile.logging, "warning") as warning:
-						output = lazy_compile.INT8LazyTorchCompile().apply_lazy_compile(
-							model,
-							backend="inductor",
-							fullgraph=False,
-							mode="default",
-							dynamic_shape_tracing="true",
-							compile_transformer_blocks_only=True,
-							dynamo_cache_size_limit=640,
-							use_guard_filter=True,
-							disable_dynamic_vram=True,
-							verbose=False,
-						)[0]
+			with mock.patch.object(
+				lazy_compile.w4a8_compile_compat,
+				"install",
+				return_value=lazy_compile.w4a8_compile_compat.STATUS_INSTALLED,
+			) as install_w4a8_compat:
+				with mock.patch.object(lazy_compile, "_make_lazy_compile_wrapper", return_value=compile_wrapper):
+					with mock.patch.object(lazy_compile, "_cleanup_compile_memory"):
+						with mock.patch.object(lazy_compile.logging, "warning") as warning:
+							output = lazy_compile.INT8LazyTorchCompile().apply_lazy_compile(
+								model,
+								backend="inductor",
+								fullgraph=False,
+								mode="default",
+								dynamic_shape_tracing="true",
+								compile_transformer_blocks_only=True,
+								dynamo_cache_size_limit=640,
+								use_guard_filter=True,
+								disable_dynamic_vram=True,
+								verbose=False,
+							)[0]
 
 		wrapper_key = (comfy.patcher_extension.WrappersMP.APPLY_MODEL, lazy_compile._LAZY_COMPILE_WRAPPER_KEY)
 		self.assertIs(output.wrappers[wrapper_key], compile_wrapper)
+		install_w4a8_compat.assert_called_once()
 		warning.assert_not_called()
 
 	def test_lazy_compile_installs_comfy_kitchen_attention_boundary(self):

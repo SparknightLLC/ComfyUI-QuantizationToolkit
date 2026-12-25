@@ -14,10 +14,8 @@ from .int8_lora_patching import (
     _append_lora_signature,
     _get_key_map,
     _get_supported_quantization_format,
-    _model_has_grouped_int8_modules,
     _resolve_target_module_cached,
     _wrap_static_int8_patches,
-    GROUPED_INT8_QUANTIZATION_FORMATS,
 )
 
 _DYNAMIC_LORA_WRAPPER_KEY = "int8_dynamic_lora_sync"
@@ -85,29 +83,14 @@ def _partition_dynamic_patches(model_patcher, patch_dict, module_cache, require_
         except Exception:
             quantization_format = None
 
-        if quantization_format in GROUPED_INT8_QUANTIZATION_FORMATS:
-            static_patch_dict[key] = adapter
-        elif quantization_format is not None:
+        if quantization_format is not None:
             dynamic_patch_dict[key] = adapter
         else:
-            # Dynamic runtime hooks intentionally cover Toolkit-supported INT8
-            # and W4A4 modules only. Preserve LoRA coverage on floating-point and
-            # other mixed-precision layers through ComfyUI's ordinary patch path.
+            # Preserve LoRA coverage on floating-point and other mixed-precision
+            # layers through ComfyUI's ordinary patch path.
             static_patch_dict[key] = adapter
 
     return dynamic_patch_dict, static_patch_dict
-
-
-def _warn_if_grouped_int8_dynamic_fallback(model_patcher):
-    if _model_has_grouped_int8_modules(model_patcher):
-        logging.warning(
-            "Quantization Toolkit Dynamic LoRA: W4A8/W6A8 runtime patching is not supported; "
-            "affected grouped INT8 layers will use ComfyUI's Standard LoRA patch path."
-        )
-
-
-def _warn_if_w4a8_dynamic_fallback(model_patcher):
-    _warn_if_grouped_int8_dynamic_fallback(model_patcher)
 
 
 def _dynamic_lora_sync_wrapper(executor, x, t, c_concat=None, c_crossattn=None, control=None, transformer_options=None, **kwargs):
@@ -171,7 +154,6 @@ class INT8DynamicLoraLoader:
         lora = comfy.utils.load_torch_file(lora_path, safe_load=True)
 
         model_patcher = model.clone()
-        _warn_if_grouped_int8_dynamic_fallback(model_patcher)
         
         # 1. Get Patch Map
         key_map = _get_key_map(model_patcher)
@@ -261,8 +243,6 @@ class INT8DynamicLoraStack:
             return (model,)
 
         model_patcher = model.clone()
-        if active_steps is None:
-            _warn_if_grouped_int8_dynamic_fallback(model_patcher)
 
         key_map = _get_key_map(model_patcher)
 

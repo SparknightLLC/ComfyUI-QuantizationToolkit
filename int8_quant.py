@@ -13,6 +13,9 @@ from .quantization_policy import is_int4_compatible_linear
 from .quantization_policy import normalize_int4_mixed_ratio
 from .quantization_policy import normalize_layer_name
 from .quantization_policy import select_int4_mixed_layers
+from .quantization_profiles import PROFILE_NONE
+from .quantization_profiles import get_profile_layer_spec
+from .quantization_profiles import validate_quantization_profile
 
 try:
     from comfy.quant_ops import QuantizedTensor, TensorCoreConvRotW4A4Layout
@@ -35,11 +38,16 @@ except (ImportError, AttributeError):
 
 try:
     from comfy.quant_ops import QUANT_ALGOS
+    _NATIVE_W5A8_AVAILABLE = bool(
+        _NATIVE_W4A8_AVAILABLE
+        and "w5a8_int8" in QUANT_ALGOS
+    )
     _NATIVE_W6A8_AVAILABLE = bool(
         _NATIVE_W4A8_AVAILABLE
         and "w6a8_int8" in QUANT_ALGOS
     )
 except (ImportError, AttributeError):
+    _NATIVE_W5A8_AVAILABLE = False
     _NATIVE_W6A8_AVAILABLE = False
 
 _INT8_FORCE_DISABLE_TORCH_COMPILE = os.environ.get("INT8_FORCE_DISABLE_TORCH_COMPILE", "0") == "1"
@@ -50,6 +58,11 @@ try:
     import comfy.memory_management as comfy_memory_management
 except Exception:
     comfy_memory_management = None
+
+try:
+    from comfy_kitchen.adapters import lora_bypass as _comfy_kitchen_lora_bypass
+except (ImportError, AttributeError):
+    _comfy_kitchen_lora_bypass = None
 
 try:
     import comfy_aimdo.host_buffer as comfy_aimdo_host_buffer
@@ -149,6 +162,7 @@ QUANTIZATION_MODE_INT4_MIXED = "int4_mixed"
 QUANTIZATION_MODE_INT4_FULL = "int4_full"
 QUANTIZATION_MODE_W4A8 = "w4a8"
 QUANTIZATION_MODE_W4A8_MIXED = "w4a8_mixed"
+QUANTIZATION_MODE_W5A8 = "w5a8"
 QUANTIZATION_MODE_W6A8 = "w6a8"
 QUANTIZATION_MODE_CHOICES = [
     QUANTIZATION_MODE_INT8,
@@ -159,6 +173,7 @@ QUANTIZATION_MODE_CHOICES = [
     QUANTIZATION_MODE_INT4_FULL,
     QUANTIZATION_MODE_W4A8,
     QUANTIZATION_MODE_W4A8_MIXED,
+    QUANTIZATION_MODE_W5A8,
     QUANTIZATION_MODE_W6A8,
 ]
 OUTLIER_METHOD_CHOICES = [
@@ -174,14 +189,22 @@ _HADANORM_ALPHA = 0.5
 _HADANORM_EPS = 1e-6
 _INT4_QUANT_GROUP_SIZE = 64
 _W4A8_QUANT_GROUP_SIZE = 16
+_W5A8_QUANT_GROUP_SIZE = 64
 _W6A8_QUANT_GROUP_SIZE = 32
 W4A8_FORMAT = "asym_w4a8_int8"
+W5A8_FORMAT = "w5a8_int8"
 W6A8_FORMAT = "w6a8_int8"
-GROUPED_INT8_FORMATS = (W4A8_FORMAT, W6A8_FORMAT)
+GROUPED_INT8_FORMATS = (W4A8_FORMAT, W5A8_FORMAT, W6A8_FORMAT)
 _GROUPED_INT8_FORMATS = frozenset(GROUPED_INT8_FORMATS)
 _GROUPED_INT8_BITS = {
     W4A8_FORMAT: 4,
+    W5A8_FORMAT: 5,
     W6A8_FORMAT: 6,
+}
+_GROUPED_INT8_FORMATS_BY_BITS = {
+    4: W4A8_FORMAT,
+    5: W5A8_FORMAT,
+    6: W6A8_FORMAT,
 }
 _W4A8_LAYOUT = "AsymW4A8Int8Layout"
 
@@ -270,22 +293,22 @@ def quantization_mode_grouped_bits(mode) -> int | None:
     normalized = normalize_quantization_mode(mode)
     if normalized in (QUANTIZATION_MODE_W4A8, QUANTIZATION_MODE_W4A8_MIXED):
         return 4
+    if normalized == QUANTIZATION_MODE_W5A8:
+        return 5
     if normalized == QUANTIZATION_MODE_W6A8:
         return 6
     return None
 
 def quantization_mode_grouped_format(mode) -> str | None:
     bits = quantization_mode_grouped_bits(mode)
-    if bits == 4:
-        return W4A8_FORMAT
-    if bits == 6:
-        return W6A8_FORMAT
-    return None
+    return _GROUPED_INT8_FORMATS_BY_BITS.get(bits)
 
 def quantization_mode_grouped_group_size(mode) -> int | None:
     bits = quantization_mode_grouped_bits(mode)
     if bits == 4:
         return _W4A8_QUANT_GROUP_SIZE
+    if bits == 5:
+        return _W5A8_QUANT_GROUP_SIZE
     if bits == 6:
         return _W6A8_QUANT_GROUP_SIZE
     return None
@@ -310,6 +333,7 @@ def quantization_mode_is_int4(mode) -> bool:
         QUANTIZATION_MODE_INT4_FULL,
         QUANTIZATION_MODE_W4A8,
         QUANTIZATION_MODE_W4A8_MIXED,
+        QUANTIZATION_MODE_W5A8,
         QUANTIZATION_MODE_W6A8,
     )
 
@@ -318,6 +342,9 @@ def native_int4_available() -> bool:
 
 def native_w4a8_available() -> bool:
     return _NATIVE_W4A8_AVAILABLE
+
+def native_w5a8_available() -> bool:
+    return _NATIVE_W5A8_AVAILABLE
 
 def native_w6a8_available() -> bool:
     return _NATIVE_W6A8_AVAILABLE
@@ -338,6 +365,19 @@ def _is_native_grouped_int8_tensor(value) -> bool:
 
 def _is_native_w4a8_tensor(value) -> bool:
     return _is_native_grouped_int8_tensor(value)
+
+def _native_grouped_bits_available(bits) -> bool:
+    bits = int(bits)
+    if bits == 4:
+        return _NATIVE_W4A8_AVAILABLE
+    if bits == 5:
+        return _NATIVE_W5A8_AVAILABLE
+    if bits == 6:
+        return _NATIVE_W6A8_AVAILABLE
+    return False
+
+def grouped_int8_format_for_bits(bits) -> str | None:
+    return _GROUPED_INT8_FORMATS_BY_BITS.get(int(bits))
 
 def _make_native_int4_tensor(qdata, scale, orig_dtype, orig_shape, convrot_groupsize=256, linear_dtype="int4"):
     if not _NATIVE_INT4_AVAILABLE:
@@ -390,8 +430,10 @@ def _make_native_grouped_int8_tensor(
     bits = _GROUPED_INT8_BITS.get(quant_format)
     if bits is None:
         raise ValueError(f"Unsupported grouped INT8 format {quant_format!r}")
-    if bits == 6 and not _NATIVE_W6A8_AVAILABLE:
-        raise RuntimeError("W6A8 requires ComfyUI with compatible comfy-kitchen support")
+    if not _native_grouped_bits_available(bits):
+        raise RuntimeError(
+            f"W{bits}A8 requires ComfyUI with compatible comfy-kitchen support"
+        )
     if not isinstance(qdata, torch.Tensor) or qdata.dtype != torch.int8:
         raise ValueError(f"{quant_format} requires a packed INT8 weight tensor")
     expected_qdata_shape = (int(orig_shape[0]), int(orig_shape[1]) * bits // 8)
@@ -466,15 +508,19 @@ def quantize_native_grouped_int8(
     if weight.ndim != 2:
         raise ValueError("Grouped INT8 quantization requires a two-dimensional weight")
     bits = int(bits)
-    if bits not in (4, 6):
-        raise ValueError(f"Grouped INT8 bits must be 4 or 6, got {bits}")
-    if bits == 6 and not _NATIVE_W6A8_AVAILABLE:
-        raise RuntimeError("W6A8 requires ComfyUI with compatible comfy-kitchen support")
+    if bits not in (4, 5, 6):
+        raise ValueError(f"Grouped INT8 bits must be 4, 5, or 6, got {bits}")
+    if not _native_grouped_bits_available(bits):
+        raise RuntimeError(
+            f"W{bits}A8 requires ComfyUI with compatible comfy-kitchen support"
+        )
+    if int(group_size) not in (16, 32, 64):
+        raise ValueError(f"Grouped INT8 group_size must be 16, 32, or 64, got {group_size}")
     if convrot_groupsize is None:
         convrot_groupsize = _resolve_grouped_int8_convrot_group_size(weight.shape[1])
 
     if weight.shape[1] % _CONVROT_GROUP_SIZE != 0:
-        quant_format = W4A8_FORMAT if bits == 4 else W6A8_FORMAT
+        quant_format = grouped_int8_format_for_bits(bits)
         raise ValueError(
             f"{quant_format} in_features={weight.shape[1]} is not divisible by {_CONVROT_GROUP_SIZE}"
         )
@@ -486,7 +532,7 @@ def quantize_native_grouped_int8(
         convrot_groupsize=int(convrot_groupsize),
         stochastic_rounding=stochastic_rounding,
         bits=bits,
-        scale_search=bits == 6,
+        scale_search=bits in (5, 6),
     )
 
 def quantize_native_w4a8(weight, stochastic_rounding=0):
@@ -494,6 +540,15 @@ def quantize_native_w4a8(weight, stochastic_rounding=0):
         weight,
         bits=4,
         group_size=_W4A8_QUANT_GROUP_SIZE,
+        convrot_groupsize=_CONVROT_GROUP_SIZE,
+        stochastic_rounding=stochastic_rounding,
+    )
+
+def quantize_native_w5a8(weight, stochastic_rounding=0, group_size=_W5A8_QUANT_GROUP_SIZE):
+    return quantize_native_grouped_int8(
+        weight,
+        bits=5,
+        group_size=group_size,
         convrot_groupsize=_CONVROT_GROUP_SIZE,
         stochastic_rounding=stochastic_rounding,
     )
@@ -992,6 +1047,15 @@ def apply_dynamic_lora_delta(
     device: torch.device,
     correction_x: Tensor | None = None,
 ) -> Tensor:
+    def apply_one_delta(base, x_src, lA, lB, scale=1.0):
+        if _comfy_kitchen_lora_bypass is not None and x_src.dtype == base.dtype:
+            return _comfy_kitchen_lora_bypass(x_src, lB, lA, float(scale), base)
+        lora_x = F.linear(x_src.to(lA.dtype), lA)
+        lora_y = F.linear(lora_x, lB)
+        if scale != 1.0:
+            lora_y = lora_y * scale
+        return base + lora_y.to(base.dtype)
+
     if lora_entries:
         grouped_entries = {}
         for entry in lora_entries:
@@ -1042,62 +1106,45 @@ def apply_dynamic_lora_delta(
             if batched:
                 cat_A = torch.cat([lA for _, lA, _ in prepared_entries], dim=0)
                 cat_B = torch.cat([lB for _, _, lB in prepared_entries], dim=1)
-                lora_x = F.linear(x_src.to(cat_A.dtype), cat_A)
-                lora_y = F.linear(lora_x, cat_B).to(y.dtype)
-                correction_y = None
-                if correction_src is not None:
-                    correction_proj = F.linear(correction_src.to(cat_A.dtype), cat_A)
-                    correction_y = F.linear(correction_proj, cat_B).to(y.dtype)
-
+                expected_width = length if dim == 0 else y.shape[-1]
+                if cat_B.shape[0] != expected_width:
+                    if _DYNAMIC_LORA_DEBUG:
+                        logging.info(
+                            f"Quantization Toolkit Dynamic LoRA: skipping mismatched batched output "
+                            f"width={cat_B.shape[0]} expected={expected_width} offset={offset_key}"
+                        )
+                    continue
                 if dim == 0:
-                    y.narrow(-1, start, length).add_(lora_y)
-                    if correction_y is not None:
-                        y.narrow(-1, start, length).add_(correction_y)
+                    output_slice = y.narrow(-1, start, length)
+                    updated = apply_one_delta(output_slice, x_src, cat_A, cat_B)
+                    if correction_src is not None:
+                        updated = apply_one_delta(updated, correction_src, cat_A, cat_B)
+                    output_slice.copy_(updated)
                 else:
-                    if lora_y.shape[-1] != y.shape[-1]:
-                        if _DYNAMIC_LORA_DEBUG:
-                            logging.info(
-                                f"Quantization Toolkit Dynamic LoRA: skipping mismatched batched add "
-                                f"lora_y={tuple(lora_y.shape)} y={tuple(y.shape)} offset={offset_key}"
-                            )
-                        continue
-                    y.add_(lora_y)
-                    if correction_y is not None:
-                        y.add_(correction_y)
+                    y = apply_one_delta(y, x_src, cat_A, cat_B)
+                    if correction_src is not None:
+                        y = apply_one_delta(y, correction_src, cat_A, cat_B)
                 continue
 
             for _, lA, lB in prepared_entries:
-                lora_x = F.linear(x_src.to(lA.dtype), lA)
-                lora_y = F.linear(lora_x, lB).to(y.dtype)
-                correction_y = None
-                if correction_src is not None:
-                    correction_proj = F.linear(correction_src.to(lA.dtype), lA)
-                    correction_y = F.linear(correction_proj, lB).to(y.dtype)
-
-                if dim == 0:
-                    if lora_y.shape[-1] != length:
-                        if _DYNAMIC_LORA_DEBUG:
-                            logging.info(
-                                f"Quantization Toolkit Dynamic LoRA: skipping mismatched output slice "
-                                f"offset={offset_key} lora_y={tuple(lora_y.shape)} y={tuple(y.shape)}"
-                            )
-                        continue
-                    y.narrow(-1, start, length).add_(lora_y)
-                    if correction_y is not None:
-                        y.narrow(-1, start, length).add_(correction_y)
-                    continue
-
-                if lora_y.shape[-1] != y.shape[-1]:
+                expected_width = length if dim == 0 else y.shape[-1]
+                if lB.shape[0] != expected_width:
                     if _DYNAMIC_LORA_DEBUG:
                         logging.info(
-                            f"Quantization Toolkit Dynamic LoRA: skipping mismatched full add "
-                            f"lora_y={tuple(lora_y.shape)} y={tuple(y.shape)} offset={offset_key}"
+                            f"Quantization Toolkit Dynamic LoRA: skipping mismatched output "
+                            f"width={lB.shape[0]} expected={expected_width} offset={offset_key}"
                         )
                     continue
-
-                y.add_(lora_y)
-                if correction_y is not None:
-                    y.add_(correction_y)
+                if dim == 0:
+                    output_slice = y.narrow(-1, start, length)
+                    updated = apply_one_delta(output_slice, x_src, lA, lB)
+                    if correction_src is not None:
+                        updated = apply_one_delta(updated, correction_src, lA, lB)
+                    output_slice.copy_(updated)
+                else:
+                    y = apply_one_delta(y, x_src, lA, lB)
+                    if correction_src is not None:
+                        y = apply_one_delta(y, correction_src, lA, lB)
 
         return y
 
@@ -1106,20 +1153,10 @@ def apply_dynamic_lora_delta(
 
     lA = lora_A if lora_A.device == device else lora_A.to(device, non_blocking=True)
     lB = lora_B if lora_B.device == device else lora_B.to(device, non_blocking=True)
-
-    lora_x = F.linear(x_input.to(lA.dtype), lA)
-    lora_y = F.linear(lora_x, lB)
-
-    if lora_alpha is not None:
-        lora_y = lora_y * lora_alpha
-
-    output = y + lora_y.to(y.dtype)
+    scale = float(lora_alpha) if lora_alpha is not None else 1.0
+    output = apply_one_delta(y, x_input, lA, lB, scale)
     if correction_x is not None:
-        correction_proj = F.linear(correction_x.to(lA.dtype), lA)
-        correction_y = F.linear(correction_proj, lB)
-        if lora_alpha is not None:
-            correction_y = correction_y * lora_alpha
-        output = output + correction_y.to(y.dtype)
+        output = apply_one_delta(output, correction_x, lA, lB, scale)
 
     return output
 
@@ -1778,7 +1815,45 @@ else:
 # =============================================================================
 
 _NATIVE_DYNAMIC_LORA_HOOK_ATTRIBUTE = "_quantization_toolkit_dynamic_lora_hook"
-_NATIVE_DYNAMIC_LORA_FORMATS = ("int8_tensorwise", "convrot_w4a4")
+_DYNAMIC_LORA_HOLDER_ATTRIBUTE = "_quantization_toolkit_dynamic_lora_holder"
+_NATIVE_DYNAMIC_LORA_FORMATS = (
+    "int8_tensorwise",
+    "convrot_w4a4",
+    W4A8_FORMAT,
+    W5A8_FORMAT,
+    W6A8_FORMAT,
+)
+
+
+class _DynamicLoraEntryHolder(nn.Module):
+    """Keep dynamic LoRA tensors synchronized with module device/dtype moves."""
+
+    def __init__(self):
+        super().__init__()
+        self.entries = []
+
+    def _apply(self, fn, recurse=True):
+        for entry in self.entries:
+            for key in ("A", "B"):
+                value = entry.get(key)
+                if isinstance(value, torch.Tensor):
+                    entry[key] = fn(value)
+            entry.pop("_A_cached", None)
+            entry.pop("_B_cached", None)
+        return self
+
+
+def _set_dynamic_lora_entries(module, entries):
+    entries = list(entries) if entries else []
+    holder = getattr(module, _DYNAMIC_LORA_HOLDER_ATTRIBUTE, None)
+    if holder is None:
+        if not entries:
+            module.dynamic_lora_entries = None
+            return
+        holder = _DynamicLoraEntryHolder()
+        module.add_module(_DYNAMIC_LORA_HOLDER_ATTRIBUTE, holder)
+    holder.entries = entries
+    module.dynamic_lora_entries = entries or None
 
 
 def _is_linear_like(module):
@@ -1895,6 +1970,8 @@ def _iter_dynamic_lora_modules(root_module):
     visited_module_ids = set()
 
     def walk(module_name, module):
+        if isinstance(module, _DynamicLoraEntryHolder):
+            return
         # Quantized Lazy Torch Compile intentionally keeps its source module
         # unregistered. Treat that source as occupying the proxy's original path
         # so ComfyUI patch keys continue to match during the temporary swap.
@@ -2068,6 +2145,7 @@ class DynamicLoRAHook:
         # Update all modules
         candidate_modules = 0
         matched_modules = 0
+        matched_quantized_modules = 0
         native_runtime_modules = 0
         for name, module in _iter_dynamic_lora_modules(diffusion_model):
             normalized_name = normalize_module_name(name)
@@ -2084,7 +2162,7 @@ class DynamicLoRAHook:
             patches = layer_patches.get(normalized_name)
             
             if not patches:
-                module.dynamic_lora_entries = None
+                _set_dynamic_lora_entries(module, None)
                 module.lora_A = None
                 module.lora_B = None
                 module.lora_alpha = None
@@ -2092,6 +2170,12 @@ class DynamicLoRAHook:
 
             # Compose
             matched_modules += 1
+            if (
+                getattr(module, "_is_quantized", False)
+                or getattr(module, "quant_format", None) is not None
+                or getattr(module, "_quant_format", None) is not None
+            ):
+                matched_quantized_modules += 1
             entries = []
             module_outlier_method = _get_module_outlier_method(module)
             if uses_native_dynamic_runtime or not getattr(module, "_is_quantized", False):
@@ -2131,18 +2215,24 @@ class DynamicLoRAHook:
                 module_weight = getattr(module, "weight", None)
                 device = module_weight.device if isinstance(module_weight, torch.Tensor) else torch.device("cpu")
                 if uses_native_dynamic_runtime:
-                    module.dynamic_lora_entries = _materialize_native_dynamic_lora_entries(entries, device)
+                    _set_dynamic_lora_entries(
+                        module,
+                        _materialize_native_dynamic_lora_entries(entries, device),
+                    )
                 else:
-                    module.dynamic_lora_entries = [
-                        {
-                            "A": entry["A"].to(device),
-                            "B": entry["B"].to(device),
-                            "offset": entry["offset"],
-                        }
-                        for entry in entries
-                    ]
+                    _set_dynamic_lora_entries(
+                        module,
+                        [
+                            {
+                                "A": entry["A"].to(device),
+                                "B": entry["B"].to(device),
+                                "offset": entry["offset"],
+                            }
+                            for entry in entries
+                        ],
+                    )
             else:
-                module.dynamic_lora_entries = None
+                _set_dynamic_lora_entries(module, None)
 
             # Keep legacy fields unset to force offset-aware entry path.
             module.lora_A = None
@@ -2156,7 +2246,7 @@ class DynamicLoRAHook:
         elif dynamic_loras:
             logging.info(
                 f"Quantization Toolkit Dynamic LoRA: activated {len(dynamic_loras)} LoRA(s) across "
-                f"{matched_modules} quantized layer(s)."
+                f"{matched_modules} layer(s) ({matched_quantized_modules} quantized)."
             )
 
         if _DYNAMIC_LORA_DEBUG:
@@ -2195,6 +2285,8 @@ if _COMFY_OPS_AVAILABLE:
         int4_sensitive_names = []
         int4_mixed_selected_names = set()
         int4_mixed_ratio = DEFAULT_INT4_MIXED_RATIO
+        quantization_profile = None
+        quantization_profile_name = PROFILE_NONE
         dynamic_quantize = False # Manual toggle for on-the-fly quantization
         outlier_method = OUTLIER_METHOD_NONE
         quantization_mode = QUANTIZATION_MODE_INT8
@@ -2403,7 +2495,11 @@ if _COMFY_OPS_AVAILABLE:
                             "group_size",
                             params_config.get(
                                 "group_size",
-                                _W4A8_QUANT_GROUP_SIZE if grouped_bits == 4 else _W6A8_QUANT_GROUP_SIZE,
+                                {
+                                    4: _W4A8_QUANT_GROUP_SIZE,
+                                    5: _W5A8_QUANT_GROUP_SIZE,
+                                    6: _W6A8_QUANT_GROUP_SIZE,
+                                }[grouped_bits],
                             ),
                         ))
                         convrot_group_size = int(native_quant_config.get(
@@ -2563,7 +2659,34 @@ if _COMFY_OPS_AVAILABLE:
                         int4_mode = quantization_mode_is_int4(quantization_mode)
                         grouped_bits = quantization_mode_grouped_bits(quantization_mode)
                         grouped_format = quantization_mode_grouped_format(quantization_mode)
+                        grouped_group_size = quantization_mode_grouped_group_size(quantization_mode)
                         mixed_int8_mode = quantization_mode_uses_mixed_int8(quantization_mode)
+                        outlier_method = quantization_mode_outlier_method(quantization_mode)
+                        profile_spec = get_profile_layer_spec(
+                            Int8TensorwiseOps.quantization_profile,
+                            prefix,
+                        )
+                        if profile_spec is not None:
+                            profile_bits = int(profile_spec["bits"])
+                            if profile_bits in (4, 5, 6):
+                                int4_mode = True
+                                grouped_bits = profile_bits
+                                grouped_format = grouped_int8_format_for_bits(profile_bits)
+                                grouped_group_size = int(profile_spec["group_size"])
+                                mixed_int8_mode = False
+                                outlier_method = OUTLIER_METHOD_NONE
+                            else:
+                                int4_mode = False
+                                grouped_bits = None
+                                grouped_format = None
+                                grouped_group_size = None
+                                mixed_int8_mode = False
+                                outlier_method = (
+                                    OUTLIER_METHOD_CONVROT
+                                    if weight_tensor.ndim == 2
+                                    and weight_tensor.shape[1] % _CONVROT_GROUP_SIZE == 0
+                                    else OUTLIER_METHOD_NONE
+                                )
                         keep_float = any(name in prefix for name in Int8TensorwiseOps.keep_float_names)
                         int4_sensitive = (
                             normalize_layer_name(prefix) in Int8TensorwiseOps.int4_mixed_selected_names
@@ -2587,10 +2710,10 @@ if _COMFY_OPS_AVAILABLE:
                             # Quantize on the fly (per-row, including FP8 -> INT8).
                             device = _get_int8_compute_device(weight_tensor.device)
                             w_gpu = tensor_to_int8_compute_device(weight_tensor, device, non_blocking=True)
-                            outlier_method = quantization_mode_outlier_method(quantization_mode)
                             if _is_float8_dtype(w_gpu.dtype):
                                 w_gpu = w_gpu.to(torch.float16 if device.type == "cuda" else torch.float32)
-                            elif outlier_method != OUTLIER_METHOD_NONE and w_gpu.dtype in (torch.float16, torch.bfloat16):
+                            self.compute_dtype = w_gpu.dtype if w_gpu.dtype in (torch.float16, torch.bfloat16) else torch.bfloat16
+                            if outlier_method != OUTLIER_METHOD_NONE and w_gpu.dtype in (torch.float16, torch.bfloat16):
                                 w_gpu = w_gpu.float()
                             self._use_quarot = False
                             self.quarot_hadamard = None
@@ -2600,7 +2723,7 @@ if _COMFY_OPS_AVAILABLE:
                             grouped_compatible = (
                                 int4_mode
                                 and (
-                                    _NATIVE_W4A8_AVAILABLE
+                                    _native_grouped_bits_available(grouped_bits)
                                     if grouped_bits is not None
                                     else _NATIVE_INT4_AVAILABLE
                                 )
@@ -2608,26 +2731,20 @@ if _COMFY_OPS_AVAILABLE:
                                 and (
                                     grouped_bits is None
                                     or (
-                                        grouped_bits == 4
+                                        grouped_bits in (4, 5, 6)
                                         and w_gpu.shape[1] % _CONVROT_GROUP_SIZE == 0
                                     )
-                                    or (grouped_bits == 6 and w_gpu.shape[1] % _CONVROT_GROUP_SIZE == 0)
                                 )
                             )
                             if (
                                 grouped_compatible
                                 and grouped_format is not None
-                                and not (quantization_mode == QUANTIZATION_MODE_W4A8_MIXED and int4_sensitive)
+                                and not (mixed_int8_mode and int4_sensitive)
                             ):
-                                group_size = (
-                                    _W4A8_QUANT_GROUP_SIZE
-                                    if grouped_bits == 4
-                                    else _W6A8_QUANT_GROUP_SIZE
-                                )
                                 q_weight = quantize_native_grouped_int8(
                                     w_gpu,
                                     bits=grouped_bits,
-                                    group_size=group_size,
+                                    group_size=grouped_group_size,
                                 ).to("cpu")
                                 self.weight = nn.Parameter(q_weight, requires_grad=False)
                                 self.weight_scale = None
