@@ -28,6 +28,7 @@ _LAZY_COMPILE_LAST_MODEL_REF = None
 _LAZY_COMPILE_LAST_MODEL_ID = None
 _STABLE_PARTIAL_FORWARD_CLASS_CACHE = {}
 _COMFY_KITCHEN_PROJECT_URL = "https://github.com/Comfy-Org/comfy-kitchen"
+_DYNAMIC_LORAS_OPTION = "dynamic_loras"
 try:
 	_LAZY_COMPILE_OUTPUT_CACHE_LIMIT = max(0, int(os.environ.get("INT8_LAZY_COMPILE_OUTPUT_CACHE_LIMIT", "1")))
 except ValueError:
@@ -45,6 +46,25 @@ def _log_info_outside_progress_bar(message):
 
 def _skip_transformer_options_guards(guard_entries):
 	return [("transformer_options" not in entry.name) for entry in guard_entries]
+
+
+def _ensure_dynamic_loras_option(args, kwargs):
+	if len(args) > 5:
+		transformer_options = args[5]
+		if not isinstance(transformer_options, dict) or _DYNAMIC_LORAS_OPTION in transformer_options:
+			return args, kwargs
+		transformer_options = transformer_options.copy()
+		transformer_options[_DYNAMIC_LORAS_OPTION] = []
+		return (*args[:5], transformer_options, *args[6:]), kwargs
+
+	transformer_options = kwargs.get("transformer_options")
+	if not isinstance(transformer_options, dict) or _DYNAMIC_LORAS_OPTION in transformer_options:
+		return args, kwargs
+	kwargs = kwargs.copy()
+	transformer_options = transformer_options.copy()
+	transformer_options[_DYNAMIC_LORAS_OPTION] = []
+	kwargs["transformer_options"] = transformer_options
+	return args, kwargs
 
 
 def _dispatch_compiled_module(module, *args, **kwargs):
@@ -766,6 +786,9 @@ def _make_lazy_compile_wrapper(compile_key_list, compile_kwargs, verbose):
 
 	def lazy_compile_wrapper(executor, *args, **kwargs):
 		nonlocal compile_failed, compiled_dispatch
+		# Guard filtering hides transformer_options changes from Dynamo. Keep the
+		# gated-LoRA key present so cached graphs do not index it after bypass.
+		args, kwargs = _ensure_dynamic_loras_option(args, kwargs)
 		if compile_failed:
 			return executor(*args, **kwargs)
 

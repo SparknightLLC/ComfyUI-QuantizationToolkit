@@ -194,6 +194,46 @@ class QuantizedLoraGateTests(unittest.TestCase):
 				actual = wrapped.execute(x, torch.ones(1), None, None, None, opts)
 				torch.testing.assert_close(actual, base + 4)
 
+	def test_bypass_after_compilation_keeps_dynamic_loras_option(self):
+		layer = torch.nn.Linear(4, 3, bias=False)
+
+		class Executor:
+			def __init__(self, diffusion_model):
+				self.class_obj = SimpleNamespace(diffusion_model=diffusion_model)
+				self.seen_dynamic_loras = None
+
+			def __call__(self, x, t, c_concat, c_crossattn, control, transformer_options):
+				self.seen_dynamic_loras = transformer_options["dynamic_loras"]
+				return self.class_obj.diffusion_model.layer(x)
+
+		diffusion_model = SimpleNamespace(layer=layer)
+		executor = Executor(diffusion_model)
+		compile_wrapper = lazy_compile._make_lazy_compile_wrapper(
+			["diffusion_model.layer"],
+			{
+				"backend": lambda graph, _inputs: graph.forward,
+				"fullgraph": True,
+				"options": {"guard_filter_fn": lazy_compile._skip_transformer_options_guards},
+			},
+			False,
+		)
+		x = torch.ones(1, 4)
+		expected = layer(x).detach().clone()
+		active_options = {"dynamic_loras": [{"strength": 1.0}]}
+		bypass_options = {}
+		keyword_options = {}
+		with torch.no_grad():
+			torch.testing.assert_close(compile_wrapper(executor, x, torch.ones(1), None, None, None, active_options), expected)
+			self.assertIs(executor.seen_dynamic_loras, active_options["dynamic_loras"])
+			torch.testing.assert_close(compile_wrapper(executor, x, torch.ones(1), None, None, None, bypass_options), expected)
+			torch.testing.assert_close(
+				compile_wrapper(executor, x, torch.ones(1), None, None, None, transformer_options=keyword_options),
+				expected,
+			)
+		self.assertEqual(executor.seen_dynamic_loras, [])
+		self.assertEqual(bypass_options, {})
+		self.assertEqual(keyword_options, {})
+
 	def test_fused_slices_gate_without_changing_other_outputs(self):
 		for offset in ((0, 1, 2), (1, 1, 2)):
 			with self.subTest(offset=offset):

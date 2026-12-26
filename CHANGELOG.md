@@ -2,7 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
-<details open><summary>2.6.0 - 24 December 2026</summary>
+<details open><summary>2.6.1 - 26 December 2026</summary>
+
+### Fixed
+
+- Fixed Quantized Lazy Torch Compile raising `KeyError: 'dynamic_loras'` after bypassing a gated quantized LoRA.
+
+</details>
+
+<details><summary>2.6.0 - 24 December 2026</summary>
 
 ### Added
 
